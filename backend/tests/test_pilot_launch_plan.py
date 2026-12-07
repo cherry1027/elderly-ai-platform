@@ -165,7 +165,7 @@ def test_initial_four_are_checked_while_three_future_accounts_stay_pending(launc
     before=cohort.read_bytes()
     result=assess(encoded(manifest),launch_plan=encoded(reviewed(launch_plan)),cohort=cohort)
     assert result['ready_accounts']==result['active_accounts_ready']==result['active_account_target']==4
-    assert result['future_account_slots']==3 and result['cohort_limit']==7
+    assert result['future_account_slots']==3 and result['cohort_limit']==8
     assert result['active_cohort']=={'checked':True,'members':4,'matches_active_roster':True}
     assert 'incomplete_roster' not in result['blockers']
     assert 'active_roster_slots_missing' not in result['blockers']

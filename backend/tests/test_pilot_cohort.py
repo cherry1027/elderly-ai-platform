@@ -42,8 +42,8 @@ def configure(app, path):
     app.state.settings = app.state.settings.model_copy(update={"ai_pilot_cohort_path": path})
 
 
-@pytest.mark.parametrize("count", [1, 5, 6, 7])
-def test_private_cohort_accepts_one_to_seven_and_never_grants_spending(cohort, count):
+@pytest.mark.parametrize("count", [1, 5, 6, 7, 8])
+def test_private_cohort_accepts_one_to_eight_and_never_grants_spending(cohort, count):
     path, data, write = cohort
     assert load_cohort(path) == frozenset({OWNER})
     require_pilot_member(SimpleNamespace(ai_pilot_cohort_path=path), OWNER)
@@ -55,7 +55,7 @@ def test_private_cohort_accepts_one_to_seven_and_never_grants_spending(cohort, c
 
 @pytest.mark.parametrize("change", [
     {"user_ids": []}, {"user_ids": [str(OWNER), str(OWNER)]},
-    {"user_ids": [str(uuid4()) for _ in range(8)]},
+    {"user_ids": [str(uuid4()) for _ in range(9)]},
     {"user_ids": ["not-a-uuid"]}, {"user_ids": ["AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA"]},
     {"user_ids": [None]}, {"user_ids": str(OWNER)},
     {"version": True}, {"version": 2}, {"approved_by": ""},
@@ -217,9 +217,9 @@ def test_owned_pdf_export_and_download_stay_free_with_broken_cohort_file(tmp_pat
     assert checks == [] and ledger.read_bytes() == before
 
 
-def test_seventh_admitted_member_still_requires_owned_resources(cohort, text_harness):
+def test_eighth_admitted_member_still_requires_owned_resources(cohort, text_harness):
     path, data, write = cohort
-    data["user_ids"] = [str(uuid4()) for _ in range(6)] + [str(OWNER)]
+    data["user_ids"] = [str(uuid4()) for _ in range(7)] + [str(OWNER)]
     write(data)
     app, gateway, provider = text_harness()
     configure(app, path)
@@ -230,9 +230,9 @@ def test_seventh_admitted_member_still_requires_owned_resources(cohort, text_har
     assert gateway.claim_count == provider.calls == 0
 
 
-def test_seven_person_admission_rejects_an_eighth_authenticated_identity(cohort):
+def test_eight_person_admission_rejects_a_ninth_authenticated_identity(cohort):
     path, data, write = cohort
-    ids = [uuid4() for _ in range(7)]
+    ids = [uuid4() for _ in range(8)]
     write({**data, "user_ids": [str(uid) for uid in ids]})
     settings = SimpleNamespace(ai_pilot_cohort_path=path)
     for uid in ids:

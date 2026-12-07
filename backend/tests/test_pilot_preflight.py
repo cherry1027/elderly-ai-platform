@@ -177,7 +177,7 @@ def test_unrelated_valid_snapshot_is_not_current_ledger_backup_evidence(plan, bu
 
 
 def test_default_template_has_seven_pending_slots_without_private_accounts(plan):
-    assert len(plan["testers"]) == MAX_PILOT_USERS == 7
+    assert len(plan["testers"]) == 7 < MAX_PILOT_USERS == 8
     assert [tester["slot"] for tester in plan["testers"]] == list(range(1, 8))
     assert all(tester["user_id"] is None for tester in plan["testers"])
     assert all(state == "pending" for state in plan["checks"].values())
@@ -186,19 +186,19 @@ def test_default_template_has_seven_pending_slots_without_private_accounts(plan)
 def test_seven_ready_accounts_are_counted_without_authorization_or_identity_exposure(plan):
     ready(plan, 7)
     result = assess(encoded(plan))
-    assert result["cohort_limit"] == result["roster_slots"] == result["ready_accounts"] == 7
+    assert result["cohort_limit"] == 8 and result["roster_slots"] == result["ready_accounts"] == 7
     assert result["result"] == "NOT_READY"  # No financial evidence or release authority.
     assert not result["accepted"] and not result["spending_authorized"]
     assert all(tester["user_id"] not in json.dumps(result) for tester in plan["testers"])
 
 
-def test_eighth_roster_account_is_rejected_even_when_every_account_is_ready(plan):
-    ready(plan, 8)
+def test_ninth_roster_account_is_rejected_even_when_every_account_is_ready(plan):
+    ready(plan, 9)
     with pytest.raises(PreflightError):
         assess(encoded(plan))
 
 
-@pytest.mark.parametrize("slot", [0, 8, True])
+@pytest.mark.parametrize("slot", [0, 9, True])
 def test_invalid_seven_person_slot_fails_closed(plan, slot):
     ready(plan, 7)
     plan["testers"][-1]["slot"] = slot
@@ -213,3 +213,10 @@ def test_incomplete_seventh_account_blocks_full_roster(plan):
     assert result["ready_accounts"] == 6
     assert "incomplete_roster" in result["blockers"]
     assert not result["release_authorized"]
+
+
+def test_eight_verified_roster_slots_are_bounded_and_never_authorize_spending(plan):
+    ready(plan, 8)
+    result = assess(encoded(plan))
+    assert result["cohort_limit"] == result["ready_accounts"] == result["roster_slots"] == 8
+    assert not result["spending_authorized"] and not result["release_authorized"]

@@ -1,4 +1,4 @@
-"""Offline, content-free checklist for a maximum seven-person pilot.
+"""Offline, content-free checklist for a bounded pilot.
 
 Reads a private roster/checklist and optional financial snapshots. Never creates
 accounts, requests a token, calls a provider, renews approval or releases a hold.
@@ -29,6 +29,8 @@ from app.core.pilot_limits import MAX_PILOT_USERS
 MAX_BYTES = 64_000
 DEFAULT = Path(__file__).resolve().parents[2] / "docs/fixtures/seven-user-pilot.example.json"
 DEFAULT_LAUNCH_PLAN = Path(__file__).resolve().parents[2] / "docs/fixtures/seven-user-launch-plan.example.json"
+# Preserve the historical seven-person SEK worksheet independently of admission capacity.
+PLANNED_PILOT_USERS = 7
 PILOT_BUDGET_SEK = {"total_cap": 350, "hosting_reserve": 100, "ai_cap": 175,
                     "safety_reserve": 75, "per_user_ai_cap": 25}
 LAUNCH_DECISIONS = (
@@ -115,11 +117,11 @@ def assess_launch_plan(raw: bytes, *, distribution: dict | None = None) -> dict:
         _require(type(plan) is dict and set(plan) == {
             "version", "planned_people", "active_slots", "pilot_days", "budget_sek", "destinations", "decisions"})
         _require(type(plan["version"]) is int and plan["version"] == 1)
-        _require(type(plan["planned_people"]) is int and plan["planned_people"] == MAX_PILOT_USERS)
+        _require(type(plan["planned_people"]) is int and plan["planned_people"] == PLANNED_PILOT_USERS)
         _require(type(plan["pilot_days"]) is int and 1 <= plan["pilot_days"] <= 7)
         active_slots = plan["active_slots"]
-        _require(type(active_slots) is list and 2 <= len(active_slots) <= MAX_PILOT_USERS
-                 and all(type(slot) is int and 1 <= slot <= MAX_PILOT_USERS for slot in active_slots)
+        _require(type(active_slots) is list and 2 <= len(active_slots) <= PLANNED_PILOT_USERS
+                 and all(type(slot) is int and 1 <= slot <= PLANNED_PILOT_USERS for slot in active_slots)
                  and len(set(active_slots)) == len(active_slots))
         budget = plan["budget_sek"]
         _require(type(budget) is dict and set(budget) == set(PILOT_BUDGET_SEK))
@@ -152,8 +154,8 @@ def assess_launch_plan(raw: bytes, *, distribution: dict | None = None) -> dict:
         if (destinations["api_origin"] is not None and distribution["api_origin"] is not None
             and destinations["api_origin"] != distribution["api_origin"]):
             blockers.append("launch_plan_api_origin_mismatch")
-    return {"checked": True, "mode": "offline-non-executable-plan", "planned_people": MAX_PILOT_USERS,
-            "active_slots": list(active_slots), "future_slots": MAX_PILOT_USERS - len(active_slots),
+    return {"checked": True, "mode": "offline-non-executable-plan", "planned_people": PLANNED_PILOT_USERS,
+            "active_slots": list(active_slots), "future_slots": PLANNED_PILOT_USERS - len(active_slots),
             "pilot_days": plan["pilot_days"], "budget_sek": dict(budget), "blockers": blockers,
             "currency_conversion_performed": False, "approval_created": False,
             "spending_authorized": False, "release_authorized": False,
@@ -275,7 +277,7 @@ def assess(raw: bytes, *, ledger: Path | None = None, history: Path | None = Non
             "NOT_READY" if blockers else "SELF_REPORTED_COMPLETE_REVIEW_REQUIRED",
             "cohort_limit": MAX_PILOT_USERS, "roster_slots": len(testers), "ready_accounts": ready,
             "active_account_target": len(active_slots), "active_accounts_ready": active_ready,
-            "future_account_slots": MAX_PILOT_USERS - len(active_slots) if launch["checked"] else 0,
+            "future_account_slots": launch["planned_people"] - len(active_slots) if launch["checked"] else 0,
             "active_cohort": cohort_report,
             "passed_check_count": sum(v == "pass" for v in value["checks"].values()),
             "required_check_count": len(CHECKS), "blockers": blockers, "launch_plan": launch,

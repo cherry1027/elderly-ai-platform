@@ -85,6 +85,23 @@ def assert_user_headers(request):
     assert SERVER_SECRET not in str(request.headers)
 
 
+@pytest.mark.parametrize('upstream,expected', [
+    ('Story review changed', 'STORY_REVIEW_CHANGED'),
+    ('Source context changed', 'STORY_REVIEW_CHANGED'),
+    ('Confirmed resolved source memories are required', 'STORY_REVIEW_CHANGED'),
+    ('Operation no longer in progress', 'REAL_AI_CONFLICT'),
+])
+def test_only_known_review_rollbacks_map_to_a_definitive_generation_conflict(upstream, expected):
+    def handler(request):
+        assert request.url.path.endswith('/rpc/complete_real_ai_operation')
+        assert request.headers['apikey'] == SERVER_SECRET
+        return httpx.Response(409, json={'code': 'PT409', 'message': upstream})
+
+    with pytest.raises(APIError) as error:
+        run(handler, lambda gateway: gateway.rpc('complete_real_ai_operation', {}, service=True))
+    assert error.value.status_code == 409 and error.value.code == expected
+
+
 def test_owned_reads_and_review_rpc_keep_user_jwt_and_strip_internal_row_fields():
     requests = []
 

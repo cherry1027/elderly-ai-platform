@@ -48,7 +48,7 @@ _PILOT_ORIGIN = "https://memy-pilot.onrender.com"
 _PRE_SAVE_REJECTIONS = {
     "transcription": {"AI_INVALID_RESPONSE"},
     "conversation": {"AI_INVALID_RESPONSE", "CONVERSATION_INVALID_RESPONSE"},
-    "generation": {"DRAFT_VERIFICATION_FAILED"},
+    "generation": {"AI_INVALID_RESPONSE", "DRAFT_VERIFICATION_FAILED", "STORY_CONTEXT_INVALID", "STORY_CONTEXT_LIMIT"},
     "speech": {"AI_SPEECH_INVALID_RESPONSE", "AI_SPEECH_TIMEOUT", "AI_SPEECH_INTERRUPTED"},
 }
 
@@ -176,10 +176,12 @@ async def _execute(request, gateway, *, project_id, session_id, kind, key, finge
             if kind == "speech" and not save_started and isinstance(cause, asyncio.CancelledError) and uses_talk_preview(request):
                 code = "AI_SPEECH_INTERRUPTED"
             rejected_before_save = not save_started and code in _PRE_SAVE_REJECTIONS.get(kind, ())
+            rolled_back_review = save_started and kind == "generation" and code == "STORY_REVIEW_CHANGED"
             try:
-                # Model rejection before persistence is a definite save failure.
+                # The known story-review conflict explicitly rolls back the
+                # insert. Transport failures after saving remain uncertain.
                 # The governor independently keeps any paid or unresolved usage.
-                uncertain = save_started or (trace.dispatched and not rejected_before_save)
+                uncertain = not rolled_back_review and (save_started or (trace.dispatched and not rejected_before_save))
                 await asyncio.shield(gateway.fail(claim, code, uncertain=uncertain))
             except (Exception, asyncio.CancelledError):
                 pass  # Remains non-reclaimable even if recording failure is unavailable.
@@ -483,15 +485,22 @@ async def draft(draft_id: UUID, gateway: Gateway):
 
 @router.patch("/story-drafts/{draft_id}", response_model=RealDraft)
 async def edit(draft_id: UUID, payload: StoryDraftPatch, gateway: Gateway):
-    await gateway.draft(draft_id)
-    await gateway.rpc("edit_real_story_draft", {"p_draft_id": str(draft_id),
-        "p_expected_revision": payload.expected_revision, "p_content": payload.content})
-    return await gateway.draft(draft_id)
+    original = await gateway.saved_draft(draft_id)
+    edited = validated(RealDraft, await gateway.rpc("edit_real_story_draft", {"p_draft_id": str(draft_id),
+        "p_expected_revision": payload.expected_revision, "p_content": payload.content}))
+    if (edited["draft_id"] != str(draft_id) or edited["project_id"] != original["project_id"]
+        or edited["language"] != original["language"] or edited["version"] != original["version"]
+        or edited["original_content"] != original["original_content"]
+        or edited["source_memories"] != original["source_memories"]
+        or edited["content"] != payload.content
+        or edited["revision"] not in {payload.expected_revision, payload.expected_revision + 1}):
+        raise unavailable()
+    return await gateway.with_current_draft_verification(edited)
 
 
 @router.get("/story-drafts/{draft_id}/history", response_model=list[StoryEditResponse])
 async def history(draft_id: UUID, gateway: Gateway, limit: Limit = 50, offset: Offset = 0):
-    await gateway.draft(draft_id)
+    await gateway.saved_draft(draft_id)
     rows = await gateway.rows("real_story_edits", filters={"draft_id": f"eq.{draft_id}"},
                               limit=limit, offset=offset, order="revision.desc")
     return [validated(StoryEditResponse, {k:v for k,v in r.items() if k != "project_id"}) for r in rows]
@@ -660,7 +669,7 @@ async def audio(speech_id: UUID, request: Request, gateway: Gateway):
 
 @router.post("/story-drafts/{draft_id}/export", status_code=201, response_class=PDFResponse)
 async def export(draft_id: UUID, payload: RealExportRequest, request: Request, gateway: Gateway):
-    saved = await gateway.draft(draft_id)
+    saved = await gateway.saved_draft(draft_id)
     if saved["revision"] != payload.expected_revision:
         raise APIError(409, "DRAFT_REVISION_CONFLICT", "The draft changed. Reload before exporting.")
     project = await gateway.get_project(UUID(saved["project_id"]))

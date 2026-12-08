@@ -85,6 +85,17 @@ def test_shared_snapshot_preserves_stale_source_marking_and_original_snapshots(c
     assert all(r["verification"]["sources_current"] is True for r in rows)
 
 
+def test_oversized_current_review_does_not_hide_saved_drafts():
+    saved = draft_row(1)
+    snapshot = {**context(), "excluded_memories": [
+        {"memory_id": str(uuid4()), "reason": "pending"} for _ in range(201)
+    ]}
+    result, = run(draft_transport([saved], snapshot, []), lambda g: g.drafts(PROJECT, 50, 7))
+    assert result["content"] == saved["content"]
+    assert result["verification"]["status"] == "stale_sources"
+    assert result["verification"]["sources_current"] is False
+
+
 @pytest.mark.parametrize("field,value", [("owner_id", str(OTHER)), ("project_id", str(OTHER)), ("language", "sv")])
 def test_batched_drafts_fail_closed_for_wrong_owner_parent_or_language(field, value):
     rows = [{**draft_row(1), field: value}]

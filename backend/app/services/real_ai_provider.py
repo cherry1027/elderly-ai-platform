@@ -319,8 +319,8 @@ class _RealStoryClient:
     def _instructions(instructions):
         return instructions + (
             " When corrected_value is not null, it is the authoritative user-confirmed "
-            "value; the original value, evidence and year are historical provenance and "
-            "must not contradict that correction. A quoted sentence is only a neutral "
+            "value. Use those corrected words as the evidence for that source. "
+            "A quoted sentence is only a neutral "
             "presentation of the effective value, not evidence of any additional event, "
             "relationship or date. Never infer a biographical relationship from an "
             "isolated name, place or number. Human review is still required."
@@ -591,9 +591,8 @@ class RealAIProvider:
     async def write(self, language: str, style: str, source_memories: list[dict], *, rejected_details=()) -> str:
         # The writer requires owned confirmed snapshots and a separate model
         # verifier. v2's authoritative snapshot sentence is the effective value,
-        # not v1's mock-generated prose. Quote that value without assigning any
-        # new biographical relationship. Only this temporary transport copy is
-        # adapted; callers retain the exact database snapshots for persistence.
+        # not v1's mock-generated prose. Preserve the owned snapshot for the
+        # transaction and adapt only the model input.
         try:
             if not isinstance(source_memories, list) or len(source_memories) > 200:
                 raise ValueError
@@ -612,16 +611,23 @@ class RealAIProvider:
                 if corrected is not None:
                     if _safe_text(corrected, 1_000) != corrected.strip():
                         raise ValueError
-                sentence = snapshot["sentence"]
+                    if snapshot["sentence"] != corrected:
+                        raise ValueError
+                    # Superseded words and inferred dates belong in the saved
+                    # audit snapshot, never in the model's confirmed context.
+                    snapshot.update(value=corrected, evidence=corrected, year=None, slot=None)
+                raw_sentence = snapshot["sentence"]
+                sentence = " ".join(raw_sentence.split())
                 prefixes = ("I ", "My ") if language == "en" else ("Jag ", "Min ")
                 if not sentence.startswith(prefixes):
                     effective_value = corrected if corrected is not None else snapshot["value"]
-                    if sentence != effective_value:
+                    if raw_sentence != effective_value:
                         raise ValueError
-                    quote = json.dumps(effective_value, ensure_ascii=False)
-                    snapshot["sentence"] = (
+                    quote = json.dumps(sentence, ensure_ascii=False)
+                    sentence = (
                         f"I remember: {quote}." if language == "en" else f"Jag minns: {quote}."
                     )
+                snapshot["sentence"] = sentence
                 sources.append(snapshot)
         except (ValueError, TypeError, UnicodeError, ValidationError):
             raise APIError(503, "STORY_CONTEXT_INVALID", "The confirmed story context is invalid.") from None

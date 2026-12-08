@@ -1,16 +1,20 @@
 """Scripted writer/verifier responses; no model quality or paid-call claim."""
 
 import asyncio
+from copy import deepcopy
 from uuid import UUID
 
 import pytest
 
 from app.core.errors import APIError
 from app.services.openai_story import OpenAIStoryWriter
+from app.services.real_ai_provider import RealAIProvider
 from tests.test_story_drafts import source_memory
 
 
 class ScriptedClient:
+    text_model = "gpt-test"
+
     def __init__(self, responses):
         self.responses = responses
         self.calls = []
@@ -105,6 +109,47 @@ def test_multisection_swedish_draft_keeps_grounded_paragraphs_and_confirmed_sour
     assert client.calls[1][2] == {"language": "sv", "confirmed_sources": rows, "candidate_paragraphs": [
         {"number": number, "text": part} for number, part in enumerate(paragraphs, 1)
     ]}
+
+
+@pytest.mark.parametrize("language,old,new", [
+    ("en", "I moved to Lund in 1984.", "I moved to Malmö in 1989.\nI met Ingrid at the library."),
+    ("sv", "Jag flyttade till Lund 1984.", "Jag flyttade till Malmö 1989.\nJag mötte Ingrid på biblioteket."),
+])
+@pytest.mark.parametrize("corrected", [False, True])
+def test_multiline_saved_passages_generate_without_exposing_superseded_provenance(language, old, new, corrected):
+    source, candidate, review = scenario(language)
+    source.update(value=old if corrected else new, evidence=old if corrected else new,
+                  corrected_value=new if corrected else None, sentence=new, year=1984 if corrected else 1989)
+    untouched = deepcopy(source)
+    candidate["content"] = new.replace("\n", "\n\n")
+    review["paragraphs"].append({**review["paragraphs"][0], "number": 2})
+    client = ScriptedClient([candidate, review])
+
+    assert asyncio.run(RealAIProvider(client, transcription_model="gpt-transcribe").write(
+        language, "warm", [source])) == candidate["content"]
+    assert source == untouched
+    for call in client.calls:
+        transported, = call[2]["confirmed_sources"]
+        assert transported["value"] == transported["evidence"] == new
+        assert transported["sentence"] == new.replace("\n", " ")
+        if corrected:
+            assert transported["year"] is None and old not in str(transported)
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_verifier_must_cite_distinct_confirmed_context_even_if_it_approves_every_paragraph(duplicate):
+    source, candidate, review = scenario()
+    other = {**source, "memory_id": str(UUID(int=8675))}
+    if not duplicate:
+        # The same place name can anchor two separate events.
+        other.update(evidence="Jag återvände till Malmö för en konsert.", sentence="Jag återvände till Malmö för en konsert.")
+    task = OpenAIStoryWriter(ScriptedClient([candidate, review])).write("sv", "warm", [source, other])
+    if duplicate:
+        assert asyncio.run(task) == candidate["content"]
+    else:
+        with pytest.raises(APIError) as error:
+            asyncio.run(task)
+        assert error.value.code == "DRAFT_VERIFICATION_FAILED"
 
 
 def test_malformed_writer_never_triggers_verifier_and_no_sources_never_call_any_model():

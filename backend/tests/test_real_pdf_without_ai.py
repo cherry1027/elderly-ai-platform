@@ -32,6 +32,9 @@ class SavedPdfScenario:
         self.saved = None
         self.paths = []
         self.foreign = False
+        self.review_response = None
+        self.export_conflict = False
+        self.edits = []
 
     def handle(self, request):
         path = request.url.path
@@ -47,11 +50,25 @@ class SavedPdfScenario:
             assert request.url.params['owner_id'] == f'eq.{OWNER}'
             return httpx.Response(200, json=[] if self.foreign else [deepcopy(self.draft)])
         if path.endswith('/rpc/get_real_story_context'):
-            return httpx.Response(200, json={**context(), 'language': self.language})
+            return self.review_response or httpx.Response(200, json={**context(), 'language': self.language})
+        if path.endswith('/rpc/edit_real_story_draft'):
+            body = json.loads(request.content)
+            assert body['p_draft_id'] == self.draft['draft_id']
+            expected = body['p_expected_revision']
+            if expected == self.draft['revision'] and body['p_content'] != self.draft['content']:
+                self.edits.append(self.draft['content'])
+                self.draft.update(content=body['p_content'], revision=expected + 1, status='edited')
+                self.draft['verification'].update(method='manual_unverified', checked_revision=expected + 1,
+                                                  sources_current=False)
+            elif self.draft['content'] != body['p_content'] or expected not in {self.draft['revision'], self.draft['revision'] - 1}:
+                return httpx.Response(409, json={'code': 'PT409', 'message': 'Draft revision changed'})
+            return httpx.Response(200, json={k: v for k, v in self.draft.items() if k not in {'owner_id', 'operation_id'}})
         if path.endswith('/rpc/record_real_story_export'):
             body = json.loads(request.content)
             assert body['p_draft_id'] == self.draft['draft_id']
             assert body['p_expected_revision'] == self.draft['revision']
+            if self.export_conflict:
+                return httpx.Response(409, json={'code': 'PT409', 'message': 'Draft or project title changed'})
             self.saved = {'export': {
                 'export_id': self.export_id, 'project_id': str(PROJECT), 'draft_id': self.draft['draft_id'],
                 'draft_version': self.draft['version'], 'draft_revision': self.draft['revision'],
@@ -164,3 +181,64 @@ def test_pdf_export_still_rejects_a_stale_revision_with_closed_ai(tmp_path):
     assert response.status_code == 409 and response.json()['error']['code'] == 'DRAFT_REVISION_CONFLICT'
     assert checks == [] and ledger.read_bytes() == before
     assert not any(path.endswith('/rpc/record_real_story_export') for path in scenario.paths)
+
+
+@pytest.mark.parametrize('language,new_words', [('en', 'I met Ingrid at the library.'),
+                                                  ('sv', 'Jag mötte Ingrid på biblioteket.')])
+@pytest.mark.parametrize('source_failure', ['unavailable', 'too-large'])
+def test_existing_story_survives_source_check_failure_and_can_be_edited_and_exported(tmp_path, language, new_words, source_failure):
+    scenario = SavedPdfScenario(language)
+    scenario.review_response = (httpx.Response(503, json={'code': 'PGRST202'}) if source_failure == 'unavailable'
+        else httpx.Response(400, json={'code': '22023', 'message': 'Too many source memories'}))
+    app, checks, ledger, before = app_with_closed_ai(tmp_path, scenario, 'exhausted')
+    headers = {'Authorization': f'Bearer {USER_TOKEN}'}
+    path = f"/api/v2/story-drafts/{scenario.draft['draft_id']}"
+    updated = f"{scenario.draft['content']}\n\n{new_words}"
+
+    with TestClient(app) as client:
+        available = client.get(path, headers=headers)
+        assert available.status_code == 200
+        assert available.json()['verification']['status'] == 'stale_sources'
+        assert available.json()['verification']['sources_current'] is False
+        edit_request = {'content': updated, 'expected_revision': 1}
+        saved = client.patch(path, json=edit_request, headers=headers)
+        repeated = client.patch(path, json=edit_request, headers=headers)
+        assert saved.status_code == repeated.status_code == 200
+        assert saved.json() == repeated.json()
+        assert saved.json()['revision'] == 2 and saved.json()['content'] == updated
+        assert saved.json()['verification']['status'] == 'stale_sources'
+        assert saved.json()['verification']['sources_current'] is False
+        competing = client.patch(path, json={**edit_request, 'content': 'Competing change'}, headers=headers)
+        assert competing.status_code == 409 and competing.json()['error']['code'] == 'DRAFT_REVISION_CONFLICT'
+        scenario.export_conflict = True
+        conflicted = client.post(path + '/export', json={'expected_revision': 2}, headers=headers)
+        assert conflicted.status_code == 409 and conflicted.json()['error']['code'] == 'DRAFT_REVISION_CONFLICT'
+        assert scenario.saved is None
+        scenario.export_conflict = False
+        pdf = client.post(path + '/export', json={'expected_revision': 2}, headers=headers)
+        assert pdf.status_code == 201
+        assert pdf.headers['X-Memy-Draft-Revision'] == '2'
+        assert new_words in ''.join(page.extract_text() for page in PdfReader(BytesIO(pdf.content)).pages)
+
+    assert sum(path.endswith('/rpc/get_real_story_context') for path in scenario.paths) == 3
+    assert scenario.edits == ['Malmö'] and checks == [] and ledger.read_bytes() == before
+
+
+def test_manual_edit_response_preserves_the_stale_source_warning(tmp_path):
+    scenario = SavedPdfScenario('sv')
+    scenario.draft['source_memories'] = [context()['source_memories'][0]]
+    current_review = {**context(), 'language': 'sv', 'source_memories': []}
+    scenario.review_response = httpx.Response(200, json=current_review)
+    app, checks, ledger, before = app_with_closed_ai(tmp_path, scenario, 'exhausted')
+    path = f"/api/v2/story-drafts/{scenario.draft['draft_id']}"
+
+    with TestClient(app) as client:
+        saved = client.patch(path, headers={'Authorization': f'Bearer {USER_TOKEN}'},
+                             json={'content':'Ett tidigare utkast.', 'expected_revision':1})
+        assert saved.status_code == 200, saved.text
+        assert saved.json()['verification']['status'] == 'stale_sources'
+        assert saved.json()['verification']['sources_current'] is False
+        assert saved.json()['source_memories'] == scenario.draft['source_memories']
+
+    assert sum(path.endswith('/real_story_drafts') for path in scenario.paths) == 1
+    assert checks == [] and ledger.read_bytes() == before

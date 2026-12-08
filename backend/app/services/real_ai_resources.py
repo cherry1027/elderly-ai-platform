@@ -21,6 +21,17 @@ from app.services.audio_resources import AudioGateway
 from app.services.openai_client import strict_object
 
 MODELS = {"transcription": RealTranscript, "conversation": RealTurn, "generation": RealDraft, "speech": RealSpeech}
+_REVIEW_CONTEXT_RPCS = {"get_real_story_context", "get_real_story_generation_context"}
+_REVIEW_CONTEXT_LIMITS = {"source_memories": 200, "excluded_memories": 200,
+                          "blocking_clarifications": 200, "rejected_details": 400}
+_DRAFT_LOCK_RPCS = {"edit_real_story_draft", "record_real_story_export"}
+_STORY_REVIEW_CONFLICTS = {
+    "Confirmed resolved source memories are required", "Source context changed", "Story review changed",
+}
+
+
+def story_context_limit():
+    return APIError(409, "STORY_CONTEXT_LIMIT", "The confirmed story context is too large to generate safely.")
 
 
 def validated(model, row):
@@ -108,10 +119,22 @@ class RealAIGateway(AudioGateway):
                     raise unavailable() from None
                 if not 200 <= response.status_code < 300:
                     code = row.get("code") if isinstance(row, dict) else None
+                    message = row.get("message") if isinstance(row, dict) else None
                     if response.status_code == 401 and not service:
                         raise invalid_token()
                     if code == "P0002":
                         raise APIError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.")
+                    if name in _REVIEW_CONTEXT_RPCS and code == "22023" and message == "Too many source memories":
+                        raise story_context_limit()
+                    if code in {"40001", "PT409"}:
+                        if name in _DRAFT_LOCK_RPCS:
+                            raise APIError(409, "DRAFT_REVISION_CONFLICT",
+                                           "The draft or its title changed. Reload it before continuing.")
+                        if (name == "complete_real_ai_operation" and isinstance(message, str)
+                            and message in _STORY_REVIEW_CONFLICTS):
+                            raise APIError(409, "STORY_REVIEW_CHANGED",
+                                           "Your memories changed while the story was being prepared. "
+                                           "Review them before creating a new version.")
                     if code in {"40001", "23505", "55000"} or response.status_code == 409:
                         raise APIError(409, "REAL_AI_CONFLICT", "The saved state changed. Reload before continuing.")
                     if code in {"22023", "22001"}:
@@ -282,39 +305,60 @@ class RealAIGateway(AudioGateway):
             raise unavailable()
         return sorted(result, key=lambda r: r["sequence"])
 
-    async def context(self, project_id):
-        await self.get_project(project_id)
-        return await self._context_for_owned_project(project_id)
+    @staticmethod
+    def _check_context_scope(row, project):
+        if row.get("project_id") != project["id"] or row.get("language") != project["language"]:
+            raise unavailable()
+
+    @staticmethod
+    def _context_exceeds_limit(row):
+        return any(isinstance(row.get(field), list) and len(row[field]) > limit
+                   for field, limit in _REVIEW_CONTEXT_LIMITS.items())
 
     async def generation_context(self, project_id):
         project = await self.get_project(project_id)
         row = await self.rpc("get_real_story_generation_context", {"p_project_id": str(project_id)})
-        result = validated(RealStoryGenerationContext, row)
-        if result["project_id"] != str(project_id) or result["language"] != project["language"]:
-            raise unavailable()
-        return result
+        self._check_context_scope(row, project)
+        if self._context_exceeds_limit(row):
+            raise story_context_limit()
+        return validated(RealStoryGenerationContext, row)
 
-    async def _context_for_owned_project(self, project_id):
-        # Only callers that just checked this project's ownership may use this.
-        # The context RPC still uses the user's JWT and database RLS.
-        row = await self.rpc("get_real_story_context", {"p_project_id": str(project_id)})
-        result = validated(StoryGenerationContext, row)
-        if result["project_id"] != str(project_id):
-            raise unavailable()
-        return result
+    async def _draft_review_context(self, project):
+        # An already authorized saved draft is still usable when current
+        # review context exceeds limits or its RPC is temporarily unavailable.
+        # Authentication, ownership and malformed/mis-scoped rows still fail.
+        try:
+            row = await self.rpc("get_real_story_context", {"p_project_id": project["id"]})
+        except APIError as error:
+            if error.code in {"STORY_CONTEXT_LIMIT", "SUPABASE_UNAVAILABLE"}:
+                return None
+            raise
+        self._check_context_scope(row, project)
+        if self._context_exceeds_limit(row):
+            return None
+        return validated(StoryGenerationContext, row)
 
-    async def draft(self, draft_id):
+    async def saved_draft(self, draft_id):
         row = await self.one("real_story_drafts", "draft_id", draft_id)
         draft = validated(RealDraft, row)
-        context = await self.context(UUID(draft["project_id"]))
-        current = context["source_memories"] == draft["source_memories"] and not context["blocking_clarifications"]
-        if not current:
-            draft["verification"].update(status="stale_sources", sources_current=False,
-                                            reason="Reviewed source memories changed; review this saved draft.")
-        return validated(RealDraft, draft)
+        project = await self.get_project(UUID(draft["project_id"]))
+        if draft["language"] != project["language"]:
+            raise unavailable()
+        return draft
+
+    async def draft(self, draft_id):
+        return await self.with_current_draft_verification(await self.saved_draft(draft_id))
+
+    async def with_current_draft_verification(self, draft):
+        project = await self.get_project(UUID(draft["project_id"]))
+        return self._draft_with_context(draft, await self._draft_review_context(project))
 
     @staticmethod
     def _draft_with_context(draft, context):
+        if context is None:
+            draft["verification"].update(status="stale_sources", sources_current=False,
+                                            reason="Current memory review could not be checked; this draft is saved.")
+            return validated(RealDraft, draft)
         if draft["project_id"] != context["project_id"] or draft["language"] != context["language"]:
             raise unavailable()
         current = context["source_memories"] == draft["source_memories"] and not context["blocking_clarifications"]
@@ -333,7 +377,7 @@ class RealAIGateway(AudioGateway):
             raise unavailable()
         if not drafts:
             return []
-        context = await self._context_for_owned_project(project_id)
+        context = await self._draft_review_context(project)
         return [self._draft_with_context(draft, context) for draft in drafts]
 
     async def normalize_result(self, kind, row, *, speech_assistant=None):

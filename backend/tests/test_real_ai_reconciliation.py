@@ -52,6 +52,9 @@ class ReconciliationGateway(FakeGateway):
     normalize_result = RealAIGateway.normalize_result
     _normalize_result = RealAIGateway._normalize_result
     draft = RealAIGateway.draft
+    saved_draft = RealAIGateway.saved_draft
+    with_current_draft_verification = RealAIGateway.with_current_draft_verification
+    _draft_with_context = staticmethod(RealAIGateway._draft_with_context)
 
     def __init__(self, language="en"):
         super().__init__(language)
@@ -92,6 +95,10 @@ class ReconciliationGateway(FakeGateway):
         self.context_reads.append(project_id)
         assert project_id == PROJECT
         return deepcopy(self.current_context)
+
+    async def _draft_review_context(self, project):
+        context = await self.context(UUID(project["id"]))
+        return {"project_id": project["id"], "language": project["language"], **context}
 
 
 def install_gateway(app, gateway):
@@ -412,6 +419,38 @@ def test_generation_provider_timeout_remains_uncertain_after_dispatch(harness):
     assert failed.headers["x-memy-operation-id"] == replay.headers["x-memy-operation-id"]
     assert provider.calls == gateway.failures == 1
     assert gateway.claims[("generation", key)]["status"] == "uncertain"
+
+
+@pytest.mark.parametrize("code,expected_state", [("STORY_REVIEW_CHANGED", "failed"), ("SUPABASE_UNAVAILABLE", "uncertain")])
+def test_generation_differentiates_rolled_back_context_change_from_uncertain_save(harness, code, expected_state):
+    app, gateway, provider = harness()
+    source = confirmed_source(uuid4())
+
+    async def context(_project):
+        return {"source_memories": [source], "blocking_clarifications": [], "context_token": "a" * 64}
+
+    async def write(*_args):
+        provider.calls += 1
+        mark_ai_dispatched()
+        return "I grew up in Bristol."
+
+    async def complete(*_args):
+        raise APIError(409 if code == "STORY_REVIEW_CHANGED" else 503, code, "Synthetic save result.")
+
+    gateway.context, gateway.complete, provider.write = context, complete, write
+    key = uuid4()
+    body = {"language": "en", "style": "warm", "confirm_generation": True}
+    route = f"/api/v2/story-projects/{PROJECT}/generate"
+    with TestClient(app) as client:
+        first = client.post(route, json=body, headers={"Idempotency-Key": str(key)})
+        repeat = client.post(route, json=body, headers={"Idempotency-Key": str(key)})
+
+    assert first.json()["error"]["code"] == code
+    assert repeat.json()["error"]["code"] == f"AI_OPERATION_{expected_state.upper()}"
+    assert first.headers["x-memy-operation-id"] == repeat.headers["x-memy-operation-id"]
+    assert gateway.claims[("generation", key)]["status"] == expected_state
+    assert gateway.claims[("generation", key)]["result"] is None
+    assert provider.calls == gateway.failures == 1
 
 
 @pytest.mark.parametrize(("kind", "code", "status", "expected_status"), [

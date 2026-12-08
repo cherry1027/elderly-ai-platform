@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ComponentRef, type PropsWithChildren, type ReactNode, type RefObject } from 'react';
-import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
+import { Keyboard, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent, type ViewStyle } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors, layout, headingFont } from '../theme';
 import { ApiBackoffBanner } from '../api/ApiBackoff';
@@ -38,17 +38,52 @@ export function Screen({ children, scrollViewRef, onContentLayout, working = fal
   const edgeSwipe = useEdgeSwipeBack(back?.onPress);
   const internalScrollView = useRef<ComponentRef<typeof ScrollView>>(null);
   const scroll = scrollViewRef ?? internalScrollView;
+  const webComposer = Platform.OS === 'web' && bottomKeyboardAware && !!bottomControls;
+  const [visualHeight, setVisualHeight] = useState(0), [composerHeight, setComposerHeight] = useState(0);
   const focusedTarget = useRef<number | null>(null);
   const revealFocus = useCallback(() => {
     if (!keyboardAware || !Keyboard.isVisible() || focusedTarget.current === null) return;
     scroll.current?.scrollResponderScrollNativeHandleToKeyboard?.(focusedTarget.current, 16, true);
   }, [keyboardAware, scroll]);
   useEffect(() => {
-    if (!keyboardAware) return;
+    if (!keyboardAware || Platform.OS === 'web') return;
     let active = true;
     const shown = Keyboard.addListener('keyboardDidShow', () => { if (active) revealFocus(); });
     return () => { active = false; focusedTarget.current = null; shown.remove(); };
   }, [keyboardAware, revealFocus]);
+  useEffect(() => {
+    if (!webComposer || typeof window === 'undefined') return;
+    const viewport = window.visualViewport;
+    const update = () => {
+      const height = Math.floor(viewport?.height ?? window.innerHeight);
+      if (Number.isFinite(height) && height > 0) setVisualHeight(height);
+    };
+    update();
+    viewport?.addEventListener('resize', update);
+    window.addEventListener('resize', update);
+    return () => {
+      viewport?.removeEventListener('resize', update);
+      window.removeEventListener('resize', update);
+    };
+  }, [webComposer]);
+  const content = <View style={[styles.content, working && styles.workingContent]} onLayout={onContentLayout}><ApiBackoffBanner />{children}</View>;
+  if (webComposer) {
+    // Use one scroll surface on Safari. When the keyboard or text zoom leaves
+    // too little room, the full composer scrolls with the story in document order.
+    const pinComposer = composerHeight > 0 && composerHeight + 180 <= visualHeight;
+    return <SafeAreaView {...edgeSwipe} testID={back ? 'story-gesture-surface' : undefined}
+      style={[styles.safeArea, visualHeight > 0 && { maxHeight: visualHeight }]} edges={['top', 'bottom', 'left', 'right']}>
+      {back && <ScreenBackControl {...back} />}
+      <ScrollView ref={scroll} testID="story-content-scroll" style={styles.boundedScroll}
+        contentContainerStyle={styles.webScrollContent} keyboardShouldPersistTaps="handled" alwaysBounceVertical={false}>
+        <View style={styles.webMain}>{content}</View>
+        <View testID="story-bottom-controls" style={[styles.bottomControlsContent, pinComposer && styles.webPinnedComposer]}
+          onLayout={event => setComposerHeight(Math.ceil(event.nativeEvent.layout.height))}>
+          <View style={styles.fixedContent}>{bottomControls}</View>
+        </View>
+      </ScrollView>
+    </SafeAreaView>;
+  }
   const body = <>
       <ScrollView
         ref={scroll}
@@ -66,7 +101,7 @@ export function Screen({ children, scrollViewRef, onContentLayout, working = fal
         contentContainerStyle={styles.scrollContent}
         alwaysBounceVertical={false}
       >
-        <View style={[styles.content, working && styles.workingContent]} onLayout={onContentLayout}><ApiBackoffBanner />{children}</View>
+        {content}
       </ScrollView>
       {bottomControls && <ScrollView testID="story-bottom-controls" style={styles.bottomControls}
         contentContainerStyle={styles.bottomControlsContent} keyboardShouldPersistTaps="handled" alwaysBounceVertical={false}>
@@ -127,6 +162,10 @@ const styles = StyleSheet.create({
   // sizes without covering the history or letting it push the microphone away.
   bottomControls: { flexGrow: 0, flexShrink: 1, maxHeight: '50%' },
   bottomControlsContent: { paddingHorizontal: layout.screenPadding, paddingVertical: 16, backgroundColor: colors.paper, borderTopWidth: 1, borderTopColor: colors.border },
+  webScrollContent: { flexGrow: 1, alignItems: 'stretch' },
+  webMain: { flexGrow: 1, alignItems: 'center', padding: layout.screenPadding },
+  // React Native Web passes this CSS position through while the shared native type omits it.
+  webPinnedComposer: { position: 'sticky', bottom: 0, zIndex: 1 } as unknown as ViewStyle,
   workingContent: { justifyContent: 'flex-start', alignItems: 'stretch', gap: 24 },
   safeArea: {
     flex: 1,

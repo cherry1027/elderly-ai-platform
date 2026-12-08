@@ -2,13 +2,13 @@ import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
-import { StoriesHome } from '../src/stories/StoriesHome';
+import { StoriesHome, type StoryResume } from '../src/stories/StoriesHome';
 import { readMobileApiConfig } from '../src/api/config';
 import { readRealAiConfig, readRealAiRequested } from '../src/real-ai/config';
 import * as projects from '../src/api/story-projects';
 import * as api from '../src/real-ai/api';
 import { usePdfPrivacy } from '../src/exports/PdfPrivacy';
-import { createRecordingId } from '../src/audio/native-recorder';
+import { createNativeRecorder, createRecordingId, hasSleepingBrowserRecording } from '../src/audio/native-recorder';
 import { realCopy } from '../src/real-ai/copy';
 import { storiesCopy } from '../src/stories-copy';
 import { createStoryCopy } from '../src/create-story-copy';
@@ -29,7 +29,8 @@ jest.mock('../src/real-ai/api', () => ({ ...jest.requireActual('../src/real-ai/a
   findRealOperation: jest.fn(),
   transcribeRealRecording: jest.fn(), generateRealDraft: jest.fn(), editRealDraft: jest.fn(), exportRealDraft: jest.fn(), downloadRealExport: jest.fn(), createRealSpeech: jest.fn() }));
 jest.mock('../src/exports/PdfPrivacy', () => ({ usePdfPrivacy: jest.fn() }));
-jest.mock('../src/audio/native-recorder', () => ({ ...jest.requireActual('../src/audio/native-recorder'), createRecordingId: jest.fn() }));
+jest.mock('../src/audio/native-recorder', () => ({ ...jest.requireActual('../src/audio/native-recorder'),
+  createNativeRecorder: jest.fn(), createRecordingId: jest.fn(), hasSleepingBrowserRecording: jest.fn(() => false) }));
 const mockPlayback = { play: jest.fn(), stop: jest.fn(), dispose: jest.fn(async () => {}) };
 jest.mock('../src/real-ai/native-playback', () => ({ createRealPlayback: () => mockPlayback }));
 
@@ -110,6 +111,49 @@ it.each(['en', 'sv'] as const)('opens a story directly on Talk in %s with the ex
   await fireEvent.press(screen.getByTestId('story-top-back')); await listReady(language);
   expect(reads.filter(item => item === 'list')).toHaveLength(1); expect(projects.getStoryProject).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole('tab', { name: realCopy[language].chat })).toBeNull(); noPaidCalls();
+});
+
+it('reopens the last verified project and section after revalidation using only owned reads', async () => {
+  const remember = jest.fn<void, [string, StoryResume | null]>();
+  const first = await render(<StoriesHome {...props()} onRememberStory={remember} />);
+  await listReady(); await openStory(); await talkReady();
+  await fireEvent.press(screen.getByRole('tab', { name: realCopy.en.memories }));
+  const lastHint = remember.mock.lastCall?.[1];
+  expect(lastHint).toEqual({ projectId: project.id, section: 'memories' });
+  await first.unmount(); reads = [];
+  await render(<StoriesHome {...props()} initialStoryResume={lastHint!} />);
+  const tab = await screen.findByRole('tab', { name: realCopy.en.memories });
+  expect(tab.props.accessibilityState.selected).toBe(true);
+  await waitFor(() => expect(reads).toEqual(['project', 'capabilities', 'sessions', 'memories']));
+  expect(token).toHaveBeenLastCalledWith(ownerA);
+  expect(projects.continueStoryProject).not.toHaveBeenCalled(); noPaidCalls();
+});
+
+it('does not create a new session automatically if a previously open story has no active session', async () => {
+  jest.mocked(projects.listStorySessions).mockResolvedValueOnce([]);
+  await render(<StoriesHome {...props()} initialStoryResume={{ projectId: project.id, section: 'chat' }} />);
+  await screen.findByRole('button', { name: realCopy.en.resume });
+  expect(projects.continueStoryProject).not.toHaveBeenCalled();
+  expect(reads).toEqual(['project', 'capabilities']); noPaidCalls();
+});
+
+it('restores a same-session browser clip without uploading it and asks for consent at Send', async () => {
+  const expectedScope = `${ownerA}:${project.id}:${project.language}:${session.id}`;
+  jest.mocked(hasSleepingBrowserRecording).mockImplementationOnce(scope => scope === expectedScope);
+  const clip = { uri: 'blob:synthetic', name: 'recording.webm', type: 'audio/webm', size: 12, durationMs: 1000 } as const;
+  const recover = jest.fn(async () => ({ recording: clip }));
+  jest.mocked(createNativeRecorder).mockReturnValueOnce({ recoverAfterSleep: recover, dispose: jest.fn(async () => {}),
+    discard: jest.fn(async () => {}), stop: jest.fn(), start: jest.fn(), getStatus: jest.fn(), requestPermission: jest.fn() });
+  await render(<StoriesHome {...props()} initialStoryResume={{ projectId: project.id, section: 'chat' }} />);
+  await screen.findByText(realCopy.en.sleepRecordingReady);
+  expect(hasSleepingBrowserRecording).toHaveBeenCalledWith(expectedScope);
+  expect(recover).toHaveBeenCalledTimes(1); noPaidCalls();
+  await press(realCopy.en.stop);
+  await screen.findByText(realCopy.en.sleepRecordingTitle);
+  noPaidCalls();
+  await press(realCopy.en.consentCancel);
+  expect(screen.getByRole('button', { name: realCopy.en.stop })).toBeEnabled();
+  noPaidCalls();
 });
 it.each(['en', 'sv'] as const)('starts Talk as soon as a new %s story is saved', async language => {
   const form = createStoryCopy[language], copy = realCopy[language];

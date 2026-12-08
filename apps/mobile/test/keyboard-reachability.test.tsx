@@ -2,7 +2,7 @@ import { getComponent } from './component-probe';
 import { nativeNodes, nativeNode, nativeRef, contentLayout } from './native-tree';
 import { createRef, type ReactElement, type ComponentRef } from 'react';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react-native';
-import { Keyboard, KeyboardAvoidingView, Platform, ScrollView, TextInput, View } from 'react-native';
+import { Keyboard, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { Screen } from '../src/components/Screen';
 import { LoginScreen } from '../src/screens/LoginScreen';
 import { RegistrationScreen } from '../src/screens/RegistrationScreen';
@@ -127,6 +127,39 @@ it.each(['ios','android'] as const)('%s keeps the chat composer and history in s
  expect(screen.getByLabelText('Memory').props.allowFontScaling).toBe(true);
  await fireEvent.press(screen.getByTestId('story-top-back'));
  expect(back).toHaveBeenCalledTimes(1);expect(send).not.toHaveBeenCalled();
+});
+
+it('keeps all Safari composer controls in one scroll surface when the visual viewport shrinks', async () => {
+ jest.replaceProperty(Platform, 'OS', 'web');
+ const priorWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+ const viewport = { height: 720, addEventListener: jest.fn(), removeEventListener: jest.fn() };
+ const web = { visualViewport: viewport, innerHeight: 720, addEventListener: jest.fn(), removeEventListener: jest.fn() };
+ Object.defineProperty(globalThis, 'window', { configurable: true, value: web });
+ const send = jest.fn();
+ let rendered: Awaited<ReturnType<typeof render>> | undefined;
+ try {
+   rendered = await render(<Screen keyboardAware bottomKeyboardAware back={{language:'sv',label:'Mina berättelser',onPress:noop}}
+     bottomControls={<TextInput accessibilityLabel="Memory" value="Unsent words" onSubmitEditing={send} />}>
+     <View testID="conversation-history" />
+   </Screen>);
+   const story = screen.getByTestId('story-content-scroll'), composer = screen.getByTestId('story-bottom-controls');
+   expect(nativeNodes('scroll')).toHaveLength(1);
+   expect(within(story).getByTestId('conversation-history')).toBeOnTheScreen();
+   expect(within(story).getByLabelText('Memory')).toHaveDisplayValue('Unsent words');
+   await fireEvent(composer, 'layout', { nativeEvent: { layout: { height: 240 } } });
+   expect(StyleSheet.flatten(composer.props.style)).toMatchObject({ position: 'sticky', bottom: 0 });
+   const resize = viewport.addEventListener.mock.calls.find(([name]) => name === 'resize')![1];
+   viewport.height = 240;
+   await act(() => resize());
+   expect(StyleSheet.flatten(composer.props.style)).not.toMatchObject({ position: 'sticky' });
+   expect(screen.getByTestId('story-gesture-surface')).toHaveStyle({maxHeight: 240});
+   expect(within(story).getByLabelText('Memory')).toHaveDisplayValue('Unsent words');
+   expect(send).not.toHaveBeenCalled();
+ } finally {
+   await rendered?.unmount();
+   if (priorWindow) Object.defineProperty(globalThis, 'window', priorWindow);
+   else Reflect.deleteProperty(globalThis, 'window');
+ }
 });
 
 it.each<Language>(['en','sv'])('%s account errors do not override focused-field scrolling while the keyboard is visible',async language=>{

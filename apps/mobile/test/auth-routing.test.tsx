@@ -429,6 +429,23 @@ describe('canonical entrance and in-memory login intent', () => {
     expect(auth.signOut).not.toHaveBeenCalled();
   });
 
+  it('offers the last story only to the account reverified as its owner', async () => {
+    await openWelcome(); await openLogin(); await fill();
+    await screen.findByRole('header', { name: rootNavigationCopy.en.homeTitle });
+    const target = { projectId: '80000000-0000-4000-8000-000000000001', section: 'memories' as const };
+    const owner = { id: 'a@example.test', email: 'a@example.test' };
+    await act(() => getComponent(StoriesHome).props.onRememberStory?.(owner.id, target));
+    await act(() => publish({ status: 'checking', user: null, error: null }));
+    await act(() => publish({ status: 'signed-in', user: owner, error: null }));
+    await waitFor(() => expect(getComponent(StoriesHome).props.initialStoryResume).toEqual(target));
+    const captured = getComponent(StoriesHome).props.onRememberStory;
+    await act(() => publish({ status: 'checking', user: null, error: null }));
+    await act(() => publish({ status: 'signed-in', user: { id: 'b@example.test', email: 'b@example.test' }, error: null }));
+    await screen.findByRole('header', { name: rootNavigationCopy.en.homeTitle });
+    await act(() => captured?.(owner.id, target));
+    expect(getComponent(StoriesHome).props.initialStoryResume).toBeUndefined();
+  });
+
   it('preserves Replay after returning from Login without changing the saved language or completion', async () => {
     await openWelcome('sv'); await openLogin('sv');
     await fireEvent.press(screen.getByRole('button', { name: authCopy.sv.back }));

@@ -20,7 +20,9 @@ import { HomeScreen } from '../screens/HomeScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
 import type { RootTab } from '../root-navigation-copy';
 import { readRealAiConfig, readRealAiRequested } from '../real-ai/config';
-import { RealStoryWorkspace } from '../real-ai/RealStoryWorkspace';
+import { RealStoryWorkspace, type WorkspaceSection } from '../real-ai/RealStoryWorkspace';
+
+export type StoryResume = { projectId: string; section?: WorkspaceSection; draftId?: string };
 
 interface Props {
   language: Language;
@@ -31,12 +33,14 @@ interface Props {
   onReplayIntroduction: () => boolean | void;
   initialRootTab?: RootTab;
   consumeReplayReturn?: () => boolean;
+  initialStoryResume?: StoryResume;
+  onRememberStory?(ownerId: string, hint: StoryResume | null): void;
 }
 
 type View = { kind: 'home' | 'list' | 'settings' | 'create' | 'inactive' | 'returning' }
   | { kind: 'details'; projectId: string; openTalk?: boolean }
-  | { kind: 'conversation'; project: StoryProject; reviewOnOpen?: boolean; returnDraftId?: string }
-  | { kind: 'generation'; project: StoryProject; initialDraftId?: string };
+  | { kind: 'conversation'; project: StoryProject; reviewOnOpen?: boolean; returnDraftId?: string; initialSection?: WorkspaceSection; resumed?: boolean }
+  | { kind: 'generation'; project: StoryProject; initialDraftId?: string; resumed?: boolean };
 const isRoot = (view: View) => ['home', 'list', 'settings'].includes(view.kind);
 const rootView = (tab: RootTab): View => ({ kind: tab === 'stories' ? 'list' : tab });
 
@@ -47,10 +51,13 @@ export function StoriesHome(props: Props) {
   </ConversationActionsProvider>;
 }
 function StoryViews(props: Props) {
-  const [view, setView] = useState<View>(() => rootView(props.initialRootTab ?? 'home'));
+  const initialStory = useRef(props.initialStoryResume);
+  const [view, setView] = useState<View>(() => props.initialStoryResume ? { kind: 'returning' } : rootView(props.initialRootTab ?? 'home'));
   const projects = useStoryProjects({ owner: props.user.id, getAccessToken: props.getAccessToken, enabled: view.kind === 'list' });
   const clearProjects = projects.clear, invalidateProjects = projects.invalidate;
-  const authenticationFailed = useCallback(() => clearProjects('authentication'), [clearProjects]);
+  const { user, getAccessToken, consumeReplayReturn, onRememberStory } = props;
+  const remember = useCallback((hint: StoryResume | null) => onRememberStory?.(user.id, hint), [onRememberStory, user.id]);
+  const authenticationFailed = useCallback(() => { remember(null); clearProjects('authentication'); }, [clearProjects, remember]);
   const [realConfig] = useState(readRealAiConfig);
   const [realRequested] = useState(readRealAiRequested);
   const currentView = useRef(view);
@@ -62,7 +69,15 @@ function StoryViews(props: Props) {
     alive.current = true;
     return () => { alive.current = false; restoration.current?.abort(); };
   }, []);
-  const publish = useCallback((next: View) => { currentView.current = next; setView(next); }, []);
+  const publish = useCallback((next: View) => {
+    currentView.current = next; setView(next);
+    if (!realConfig) return;
+    if (next.kind === 'details') remember({ projectId: next.projectId, ...(next.openTalk ? { section: 'chat' } : {}) });
+    else if (next.kind === 'conversation') remember({ projectId: next.project.id,
+      section: next.initialSection ?? (next.reviewOnOpen ? 'memories' : 'chat'), draftId: next.returnDraftId });
+    else if (next.kind === 'generation') remember({ projectId: next.project.id, section: 'book', draftId: next.initialDraftId });
+    else if (next.kind !== 'inactive' && next.kind !== 'returning') remember(null);
+  }, [realConfig, remember]);
   // Fence immediately, not just after React paints the next view. A captured
   // root action cannot discard a newly opened recorder, editor or memory review.
   const navigate = useCallback((from: View, next: View) => {
@@ -71,28 +86,33 @@ function StoryViews(props: Props) {
     publish(next);
   }, [publish]);
   const { consumeReturn } = usePdfPrivacy();
-  const { user, getAccessToken, consumeReplayReturn } = props;
-  const restorePdfReturn = useCallback(() => {
+  const restoreReturn = useCallback((returnedFromIntroduction: boolean) => {
     let active = true;
     const controller = new AbortController(), stamp = navigationEpoch.current;
     restoration.current = controller;
     void Promise.resolve().then(async () => {
       if (!active || !focused.current) return;
-      const hint = consumeReturn(user.id);
+      const pdfHint = consumeReturn(user.id), storyHint = returnedFromIntroduction ? undefined : initialStory.current;
+      initialStory.current = undefined;
+      const hint = pdfHint ?? storyHint;
       // Consume a superseded one-shot hint without making a request. It may
       // never override a later deliberate action, even before this microtask.
       if (!hint || !focused.current || stamp !== navigationEpoch.current) return;
       const config = readMobileApiConfig();
-      if (!config) return;
+      if (!config) { if (storyHint) publish({ kind: 'list' }); return; }
       publish({ kind: 'returning' });
       try {
-        const project = await getStoryProject({ baseUrl: config.baseUrl, projectId: hint.projectId,
+        const projectId = validateStoryProjectId(hint.projectId);
+        if (!pdfHint && !storyHint?.section) { publish({ kind: 'details', projectId }); return; }
+        const project = await getStoryProject({ baseUrl: config.baseUrl, projectId,
           getAccessToken: () => getAccessToken(user.id), signal: controller.signal });
         if (active && focused.current && !controller.signal.aborted && stamp === navigationEpoch.current) {
-          publish({ kind: 'generation', project, initialDraftId: hint.draftId });
+          if (pdfHint || storyHint?.section === 'book') publish({ kind: 'generation', project, initialDraftId: hint.draftId, resumed: !pdfHint });
+          else if (storyHint?.section) publish({ kind: 'conversation', project, initialSection: storyHint.section,
+            reviewOnOpen: storyHint.section === 'memories', returnDraftId: storyHint.draftId, resumed: true });
         }
       } catch {
-        if (active && focused.current && stamp === navigationEpoch.current) publish({ kind: 'home' });
+        if (active && focused.current && stamp === navigationEpoch.current) publish({ kind: storyHint && !pdfHint ? 'list' : 'home' });
       }
     });
     return () => {
@@ -105,7 +125,7 @@ function StoryViews(props: Props) {
     const returned = consumeReplayReturn?.() === true;
     if (returned) publish({ kind: 'settings' });
     else if (currentView.current.kind === 'inactive') publish({ kind: 'home' });
-    const cancelReturn = restorePdfReturn();
+    const cancelReturn = restoreReturn(returned);
     // Blur still unmounts private views and cancels their work. Only a verified
     // internal replay return may restore Settings; no private text is retained.
     return () => {
@@ -113,7 +133,7 @@ function StoryViews(props: Props) {
       cancelReturn(); clearProjects();
       publish({ kind: 'inactive' });
     };
-  }, [consumeReplayReturn, publish, restorePdfReturn, clearProjects]));
+  }, [consumeReplayReturn, publish, restoreReturn, clearProjects]));
   useEffect(() => {
     if (!isRoot(view) || view.kind === 'home') return;
     const listener = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -147,8 +167,12 @@ function StoryViews(props: Props) {
     }} />;
   if (realConfig && (view.kind === 'conversation' || view.kind === 'generation')) return <RealStoryWorkspace
     {...scopedProps} config={realConfig} project={view.project}
-    initialTab={view.kind === 'generation' ? 'book' : view.reviewOnOpen ? 'memories' : 'chat'}
+    initialTab={view.kind === 'generation' ? 'book' : view.initialSection ?? (view.reviewOnOpen ? 'memories' : 'chat')}
     initialDraftId={view.kind === 'generation' ? view.initialDraftId : view.returnDraftId}
+    resumeExistingStory={view.resumed}
+    onResumePosition={(section, draftId) => {
+      if (alive.current && focused.current && currentView.current === view) remember({ projectId: view.project.id, section, draftId });
+    }}
     onBack={showList} onStoryDetails={() => showDetails(view.project.id)} />;
   if (view.kind === 'generation') return <GenerateStory {...scopedProps} project={view.project} initialDraftId={view.initialDraftId}
     onBack={() => showDetails(view.project.id)}

@@ -30,7 +30,7 @@ jest.mock('../src/real-ai/ChatMessageHistory', () => {
 });
 jest.mock('../src/real-ai/api', () => ({ ...jest.requireActual('../src/real-ai/api'),
   isTalkPreview: jest.fn(), hashRealText: jest.fn(), getRealCapabilities: jest.fn(), getRealTranscripts: jest.fn(), getRealMessages: jest.fn(), getRealMemories: jest.fn(),
-  getRealDrafts: jest.fn(), transcribeRealRecording: jest.fn(), sendRealMessage: jest.fn(), sendRealTextMessage: jest.fn(), reviewRealMemory: jest.fn(),
+  getRealDraft: jest.fn(), getRealDrafts: jest.fn(), transcribeRealRecording: jest.fn(), sendRealMessage: jest.fn(), sendRealTextMessage: jest.fn(), reviewRealMemory: jest.fn(),
   generateRealDraft: jest.fn(), editRealDraft: jest.fn(), getRealDraftHistory: jest.fn(), exportRealDraft: jest.fn(),
   getPreparedRealSpeech: jest.fn(), createRealSpeech: jest.fn(), getRealSpeechAudio: jest.fn(), getRealOperation: jest.fn(),
   findRealOperation: jest.fn(), getRealExports: jest.fn(), downloadRealExport: jest.fn(),
@@ -171,6 +171,40 @@ describe('real mobile workspace, synthetic controller checks only; physical phon
     expect(screen.getByText(copy.recordingSavedReplyLater)).toBeOnTheScreen();
   });
 
+  it.each(['en', 'sv'] as const)('continues %s Live Talk without reopening consent and recovers prepared audio without another synthesis', async language => {
+    const copy = realCopy[language];
+    jest.mocked(api.isTalkPreview).mockReturnValue(true);
+    jest.mocked(storyApi.listStorySessions).mockResolvedValue([{ id: ids.session, project_id: ids.project,
+      language, status: 'active', created_at: project.created_at, updated_at: project.created_at, ended_at: null }]);
+    const result = { transcript: realTranscript({ language }),
+      turn: { user_message: realMessage('user', { language }), message: realMessage('assistant', { language }), memories: [], mode: 'real' as const },
+      memoriesChecked: true };
+    let save!: () => void;
+    const run = jest.fn<ReturnType<liveTalk.LiveTalkDriver['run']>, Parameters<liveTalk.LiveTalkDriver['run']>>((_scope, _key, events) => {
+      events.onOperation(ids.memory); events.onReady();
+      return new Promise(resolve => { save = () => { events.onInputStopped(); resolve(result); }; });
+    });
+    const create = jest.spyOn(liveTalk, 'createLiveTalk').mockImplementation(() => ({ run, stopInput: () => save(), dispose: jest.fn() }));
+    jest.mocked(api.getPreparedRealSpeech).mockResolvedValueOnce({ ...speechMetadata(), language });
+    jest.mocked(api.getRealSpeechAudio).mockResolvedValueOnce(speechWave());
+    await render(<RealStoryWorkspace {...props} language={language} project={{ ...project, language }} />); await ready();
+    await press(copy.liveTry); await press(copy.liveStart); await press(copy.liveStop);
+    expect(screen.getByText(result.turn.message.text)).toBeOnTheScreen();
+    expect(mockPlayback.play).toHaveBeenCalledTimes(1);
+    expect(api.createRealSpeech).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: copy.liveTry })).toBeNull();
+    await press(copy.liveContinue);
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('button', { name: copy.liveStart })).toBeNull();
+    expect(screen.getByText(copy.liveListening)).toBeOnTheScreen();
+    await press(copy.liveStop);
+    await press(copy.liveEnd);
+    expect(screen.getByRole('button', { name: copy.liveTry })).toBeEnabled();
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(api.createRealSpeech).not.toHaveBeenCalled();
+  });
+
   it.each(['failed', 'completed', 'uncertain'] as const)('reconciles an interrupted Live Talk recording as %s before permitting another upload', async status => {
     jest.mocked(api.isTalkPreview).mockReturnValue(true);
     const result = deferred<Awaited<ReturnType<liveTalk.LiveTalkDriver['run']>>>();
@@ -211,6 +245,41 @@ describe('real mobile workspace, synthetic controller checks only; physical phon
     }
     await view.unmount(); await mediaPrivacy.retry();
     expect(retained.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['before Done', 'after Done'] as const)('handles Live Talk sleep %s without repeating an AI turn', async point => {
+    jest.mocked(api.isTalkPreview).mockReturnValue(true);
+    let stopped = () => {};
+    const dispose = jest.fn();
+    const create = jest.spyOn(liveTalk, 'createLiveTalk').mockReturnValue({
+      dispose, stopInput: () => stopped(),
+      run(scope, _key, events) {
+        stopped = events.onInputStopped; events.onOperation(ids.memory); events.onReady();
+        return new Promise((_resolve, reject) => {
+          scope.signal?.addEventListener('abort', () => reject(new api.RealAiError('network', undefined, true)), { once: true });
+        });
+      },
+    });
+    await render(<RealStoryWorkspace {...props} />); await ready();
+    await press(t.liveTry); await press(t.liveStart);
+    if (point === 'after Done') await press(t.liveStop);
+    await emit('background'); await emit('active'); await press(t.resume);
+    expect(dispose).toHaveBeenCalled();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(api.transcribeRealRecording).not.toHaveBeenCalled();
+    if (point === 'before Done') {
+      expect(screen.queryByRole('button', { name: t.check })).toBeNull();
+      expect(screen.getByRole('button', { name: t.liveTry })).toBeEnabled();
+      expect(api.getRealOperation).not.toHaveBeenCalled();
+    } else {
+      expect(screen.getByRole('button', { name: t.liveTry })).toBeDisabled();
+      jest.mocked(api.getRealOperation).mockResolvedValueOnce({ operation_id: ids.memory, project_id: ids.project, session_id: ids.session,
+        kind: 'transcription', status: 'failed', created_at: project.created_at, updated_at: project.updated_at,
+        error_code: 'LIVE_TALK_NOT_SUBMITTED', result: null });
+      await press(t.check);
+      expect(api.getRealOperation).toHaveBeenCalledWith(expect.anything(), ids.memory);
+      expect(screen.getByRole('button', { name: t.liveTry })).toBeEnabled();
+    }
   });
 
   it.each(['en', 'sv'] as const)('shows a short AI-off status and accessible Details in %s without enabling AI', async language => {
@@ -547,7 +616,7 @@ describe('real mobile workspace, synthetic controller checks only; physical phon
     expect(api.sendRealMessage).toHaveBeenCalledTimes(1);
     jest.mocked(api.findRealOperation).mockResolvedValue({ operation_id: ids.memory, project_id: ids.project, session_id: ids.session,
       kind: 'conversation', status: 'uncertain', created_at: project.created_at, updated_at: project.created_at, error_code: null, result: null });
-    await press(t.check); expect(api.findRealOperation).toHaveBeenCalledWith(expect.anything(), 'conversation', ids.key);
+    await press(t.check); expect(api.findRealOperation).toHaveBeenCalledWith(expect.anything(), 'conversation', ids.key, { sourceTranscriptId: ids.transcript });
     expect(api.getRealOperation).not.toHaveBeenCalled();
     expect(screen.getByText(t.operationPending)).toBeTruthy(); expect(api.sendRealMessage).toHaveBeenCalledTimes(1);
   });
@@ -556,7 +625,7 @@ describe('real mobile workspace, synthetic controller checks only; physical phon
     jest.mocked(api.getRealOperation).mockResolvedValue({ operation_id: ids.memory, project_id: ids.project, session_id: ids.session,
       kind: 'conversation', status: 'uncertain', created_at: project.created_at, updated_at: project.created_at, error_code: null, result: null });
     await render(<RealStoryWorkspace {...props} />); await ready(); await startVoice(); await press(t.stop); await press(t.check);
-    expect(api.getRealOperation).toHaveBeenCalledWith(expect.anything(), ids.memory);
+    expect(api.getRealOperation).toHaveBeenCalledWith(expect.anything(), ids.memory, { sourceTranscriptId: ids.transcript });
     expect(api.findRealOperation).not.toHaveBeenCalled(); expect(api.sendRealMessage).toHaveBeenCalledTimes(1);
   });
   it('automatically checks a rejected reply and offers saved words without an automatic paid retry', async () => {
@@ -596,6 +665,57 @@ describe('real mobile workspace, synthetic controller checks only; physical phon
     expect(api.sendRealMessage).toHaveBeenCalledTimes(1);
     expect(api.getPreparedRealSpeech).not.toHaveBeenCalled();
     expect(api.createRealSpeech).not.toHaveBeenCalled(); expect(mockPlayback.play).not.toHaveBeenCalled();
+  });
+  it('immediately restores a saved ordinary mic reply and reuses its prepared audio if the response drops', async () => {
+    const turn = { user_message: realMessage(), message: realMessage('assistant'), memories: [], mode: 'real' as const };
+    jest.mocked(api.sendRealMessage).mockRejectedValueOnce(new api.RealAiError('network', undefined, true));
+    jest.mocked(api.findRealOperation).mockResolvedValueOnce({ operation_id: ids.memory, project_id: ids.project, session_id: ids.session,
+      kind: 'conversation', status: 'completed', created_at: project.created_at, updated_at: project.updated_at,
+      error_code: null, result: null, recordedTurn: turn });
+    jest.mocked(api.getPreparedRealSpeech).mockResolvedValueOnce(speechMetadata());
+    jest.mocked(api.getRealSpeechAudio).mockResolvedValueOnce(speechWave());
+    await render(<RealStoryWorkspace {...props} />); await ready(); await startVoice(); await press(t.stop);
+    expect(screen.getByText(turn.message.text)).toBeOnTheScreen();
+    expect(screen.queryByRole('button', { name: t.check })).toBeNull();
+    expect(mockPlayback.play).toHaveBeenCalledTimes(1);
+    expect(api.createRealSpeech).not.toHaveBeenCalled();
+    expect(api.sendRealMessage).toHaveBeenCalledTimes(1);
+  });
+  it('refreshes cached memories after recovering a recorded turn without restoring its old review decisions', async () => {
+    const suggested = realMemory({ value: 'The original suggestion' });
+    const confirmed = { ...suggested, status: 'confirmed' as const, version: 2,
+      corrected_value: 'The wording confirmed on another device', clarification_question: null };
+    const turn = { user_message: realMessage(), message: realMessage('assistant'), memories: [suggested], mode: 'real' as const };
+    jest.mocked(api.getRealMemories).mockResolvedValueOnce([]).mockResolvedValueOnce([confirmed]);
+    jest.mocked(api.sendRealMessage).mockRejectedValueOnce(new api.RealAiError('network', undefined, true));
+    jest.mocked(api.findRealOperation).mockResolvedValueOnce({ operation_id: ids.memory, project_id: ids.project, session_id: ids.session,
+      kind: 'conversation', status: 'completed', created_at: project.created_at, updated_at: project.updated_at,
+      error_code: null, result: null, recordedTurn: turn });
+
+    await render(<RealStoryWorkspace {...props} />); await ready();
+    await fireEvent.press(screen.getByRole('tab', { name: t.memories })); await ready('memories');
+    await fireEvent.press(screen.getByRole('tab', { name: t.chat })); await ready();
+    await startVoice(); await press(t.stop);
+    expect(screen.getByText(turn.message.text)).toBeOnTheScreen();
+    expect(api.getRealMemories).toHaveBeenCalledTimes(1);
+    await fireEvent.press(screen.getByRole('tab', { name: t.memories })); await ready('memories');
+    expect(api.getRealMemories).toHaveBeenCalledTimes(2);
+    expect(screen.getByText(confirmed.corrected_value)).toBeOnTheScreen();
+    expect(screen.queryByText(suggested.value)).toBeNull();
+    expect(api.sendRealMessage).toHaveBeenCalledTimes(1);
+    expect(api.createRealSpeech).not.toHaveBeenCalled();
+  });
+  it('shows recovered words when the transcript was saved but the upload response dropped', async () => {
+    jest.mocked(api.transcribeRealRecording).mockRejectedValueOnce(new api.RealAiError('network', undefined, true));
+    jest.mocked(api.findRealOperation).mockResolvedValueOnce({ operation_id: ids.memory, project_id: ids.project, session_id: ids.session,
+      kind: 'transcription', status: 'completed', created_at: project.created_at, updated_at: project.updated_at,
+      error_code: null, result: null, savedTranscript: realTranscript() });
+    await render(<RealStoryWorkspace {...props} />); await ready(); await startVoice(); await press(t.stop);
+    expect(screen.getByRole('button', { name: t.process })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: t.check })).toBeNull();
+    expect(recorder.discard).toHaveBeenCalledWith(clip);
+    expect(api.transcribeRealRecording).toHaveBeenCalledTimes(1);
+    expect(api.sendRealMessage).not.toHaveBeenCalled();
   });
   it('reconciles a completed speech operation and replays its owned audio without a second paid synthesis', async () => {
     jest.mocked(api.getRealMessages).mockResolvedValue([realMessage('assistant')]);
@@ -1067,6 +1187,69 @@ it('REVIEW: reloads saved PDF metadata after creating a new export in the same v
   expect(api.getRealMemories).toHaveBeenCalledTimes(1);
   expect(api.getRealMessages).not.toHaveBeenCalled();
   expect(api.getRealTranscripts).not.toHaveBeenCalled();
+});
+
+describe('stale story and export recovery', () => {
+  it('reloads updated memories after a rolled-back generation and keeps the previous draft', async () => {
+    const old = realDraft();
+    const newerMemory = realMemory({ status: 'confirmed', clarification_question: null, version: 4 });
+    jest.mocked(api.getRealDrafts).mockResolvedValue([old]);
+    jest.mocked(api.getRealMemories).mockResolvedValueOnce([newerMemory]).mockResolvedValueOnce([{ ...newerMemory, version: 5 }]);
+    jest.mocked(api.generateRealDraft).mockRejectedValueOnce(new api.RealAiError('conflict', 409, true, 'STORY_REVIEW_CHANGED', undefined, ids.key));
+    await render(<RealStoryWorkspace {...props} initialTab="book" />); await ready('book');
+    await press(storyContentCopy.en.updateMyStory);
+    await fireEvent.press(screen.getByRole('checkbox', { name: t.generationConsent })); await press(t.generate);
+    expect(await screen.findByText(storyContentCopy.en.reviewChanged)).toBeOnTheScreen();
+    await waitFor(() => expect(api.getRealMemories).toHaveBeenCalledTimes(2));
+    expect(api.generateRealDraft).toHaveBeenCalledTimes(1);
+    expect(api.getRealOperation).not.toHaveBeenCalled();
+    expect(screen.getByText(old.content)).toBeOnTheScreen();
+    expect(screen.getByRole('button', { name: t.generate })).toBeDisabled();
+  });
+  it('checks and shares the exact saved PDF without a second export when the response was lost', async () => {
+    const draft = realDraft();
+    const pdf = {
+      export_id: ids.key, project_id: ids.project, draft_id: draft.draft_id,
+      draft_version: draft.version, draft_revision: draft.revision, title: project.title,
+      language: 'en', include_title_page: true, include_page_numbers: true,
+    } as api.RealExport;
+    jest.mocked(api.getRealDrafts).mockResolvedValue([draft]);
+    jest.mocked(api.exportRealDraft).mockRejectedValueOnce(new api.RealAiError('network', undefined, true));
+    jest.mocked(api.getRealExports).mockResolvedValueOnce([{ ...pdf, export_id: ids.assistant, draft_revision: 2 }, pdf]);
+    jest.mocked(api.downloadRealExport).mockResolvedValueOnce(new TextEncoder().encode('%PDF-1.4\nsynthetic bytes\n%%EOF'));
+    await render(<RealStoryWorkspace {...props} initialTab="book" />); await ready('book');
+    await press(t.export);
+    await waitFor(() => expect(mockPdfStore.share).toHaveBeenCalledTimes(1));
+    expect(api.downloadRealExport).toHaveBeenCalledWith(expect.anything(), pdf);
+    expect(api.exportRealDraft).toHaveBeenCalledTimes(1);
+  });
+  it('loads the current revision before a deliberate new export when the old export was rejected', async () => {
+    const latest = realDraft({ revision: 2, content: 'A later saved revision', status: 'edited' });
+    jest.mocked(api.getRealDrafts).mockResolvedValue([realDraft()]);
+    jest.mocked(api.getRealDraft).mockResolvedValueOnce(latest);
+    jest.mocked(api.exportRealDraft).mockRejectedValueOnce(new api.RealAiError('conflict', 409, false, 'DRAFT_REVISION_CONFLICT'));
+    await render(<RealStoryWorkspace {...props} initialTab="book" />); await ready('book');
+    await press(t.export);
+    expect(await screen.findByText(storyContentCopy.en.draftChangedBeforePdf)).toBeOnTheScreen();
+    expect(screen.getByText(latest.content)).toBeOnTheScreen();
+    expect(api.exportRealDraft).toHaveBeenCalledTimes(1);
+    await press(t.export);
+    expect(api.exportRealDraft).toHaveBeenLastCalledWith(expect.anything(), latest);
+  });
+  it('keeps typed edits visible and disables save when another revision won', async () => {
+    const latest = realDraft({ revision: 2, content: 'A different saved revision', status: 'edited' });
+    jest.mocked(api.getRealDrafts).mockResolvedValue([realDraft()]);
+    jest.mocked(api.getRealDraft).mockResolvedValueOnce(latest);
+    jest.mocked(api.editRealDraft).mockRejectedValueOnce(new api.RealAiError('conflict', 409, false, 'DRAFT_REVISION_CONFLICT'));
+    await render(<RealStoryWorkspace {...props} initialTab="book" />); await ready('book');
+    await press(t.edit);
+    await fireEvent.changeText(screen.getByLabelText(t.editor), 'My unsaved corrections');
+    await press(t.save);
+    expect(await screen.findByText(storyContentCopy.en.draftConflict)).toBeOnTheScreen();
+    expect(screen.getByLabelText(t.editor)).toHaveProp('value', 'My unsaved corrections');
+    expect(screen.getByRole('button', { name: t.save })).toBeDisabled();
+    expect(api.editRealDraft).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('localized backend recovery presentation', () => {

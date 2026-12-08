@@ -18,7 +18,7 @@ export interface StreamingPlayback {
 export interface RealPlayback {
   prepare?(): void;
   prepareStream?(): void;
-  openStream?(onFirstSound: (at: number) => void, onFinish: () => void): StreamingPlayback | undefined;
+  openStream?(onFirstSound: (at: number) => void, onFinish: () => void, onError?: () => void): StreamingPlayback | undefined;
   play(bytes: Uint8Array, onFinish: () => void, onError?: () => void): Promise<void>;
   stop(): Promise<void>;
   dispose(): Promise<void>;

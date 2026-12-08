@@ -139,7 +139,8 @@ describe('voice consent and automatic chaining — synthetic transports only', (
     expect(screen.getAllByText(transcript.text).length).toBeGreaterThan(0); expect(screen.queryByRole('button', { name: t.process })).toBeNull();
     jest.mocked(api.findRealOperation).mockResolvedValue(pendingOperation('conversation'));
     await press(t.check);
-    expect(api.findRealOperation).toHaveBeenCalledWith(expect.anything(), 'conversation', jest.mocked(api.sendRealMessage).mock.calls[0][2]);
+    expect(api.findRealOperation).toHaveBeenCalledWith(expect.anything(), 'conversation', jest.mocked(api.sendRealMessage).mock.calls[0][2],
+      { sourceTranscriptId: realTranscript().transcript_id });
     expect(api.transcribeRealRecording).toHaveBeenCalledTimes(1); expect(api.sendRealMessage).toHaveBeenCalledTimes(1);
   });
   it('does not begin a new paid stage just because an uncertain transcription was reconciled as completed', async () => {

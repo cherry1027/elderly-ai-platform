@@ -37,7 +37,16 @@ export const storyContentCopy = {
     draftSourceCount: (count: number) => `Memy had ${count} confirmed ${count === 1 ? 'memory' : 'memories'} when it wrote this draft.`,
     draftMemoryUpdates: (count: number) => count === 1 ? '1 confirmed memory is new or has changed since this draft.'
       : `${count} confirmed memories are new or have changed since this draft.`,
+    sourcesRemoved: 'Some memories used in this draft have since been removed or left out.',
     updateMyStory: 'Update My Story',
+    previousDraftPdf: 'This PDF uses the draft shown below. Update My Story first to include your latest memory changes.',
+    keepEditedVersion: 'Updating creates a new draft from your confirmed memories. Your edited version stays in Version history.',
+    reviewChanged: 'Your memories changed while Minna was writing. Review the latest memories and choose to update your story again.',
+    draftVerificationFailed: 'Minna couldn’t confirm that the new draft matched your memories. Your confirmed memories and saved drafts are still available.',
+    storyContextLimit: 'There are too many confirmed details to create a new draft safely. You can still edit or download a saved draft.',
+    draftConflict: 'A newer revision was saved. Your edits are still here. Copy any text you want to keep before closing the editor, then open the latest revision.',
+    draftChangedBeforePdf: 'The draft changed before the PDF was made. Review the refreshed draft and download it again.',
+    pdfSavedDownload: 'The PDF was saved. Open Saved PDFs to download it again.',
     browserPdf: 'Look for the PDF in your browser’s downloads or Files on your phone.',
     aiUnavailable: 'Memy is unavailable right now. What you’ve saved is still here.',
     tryAgain: 'Try again', loading: 'Please wait…',
@@ -69,7 +78,16 @@ export const storyContentCopy = {
     draftSourceCount: (count: number) => `Minna hade ${count} ${count === 1 ? 'bekräftat minne' : 'bekräftade minnen'} när det här utkastet skrevs.`,
     draftMemoryUpdates: (count: number) => count === 1 ? '1 bekräftat minne har tillkommit eller ändrats sedan utkastet skrevs.'
       : `${count} bekräftade minnen har tillkommit eller ändrats sedan utkastet skrevs.`,
+    sourcesRemoved: 'Några minnen i det här utkastet har tagits bort eller utelämnats.',
     updateMyStory: 'Uppdatera min berättelse',
+    previousDraftPdf: 'PDF-filen innehåller utkastet som visas nedan. Välj Uppdatera min berättelse först om du vill få med de senaste ändringarna.',
+    keepEditedVersion: 'En uppdatering skapar ett nytt utkast från dina bekräftade minnen. Din redigerade version finns kvar i versionshistoriken.',
+    reviewChanged: 'Dina minnen ändrades medan Minna skrev. Kontrollera de senaste minnena och välj sedan att uppdatera berättelsen igen.',
+    draftVerificationFailed: 'Minna kunde inte bekräfta att det nya utkastet stämde med dina minnen. Dina bekräftade minnen och sparade utkast finns kvar.',
+    storyContextLimit: 'Det finns för många bekräftade detaljer för att skapa ett nytt utkast på ett säkert sätt. Du kan fortfarande ändra eller ladda ned ett sparat utkast.',
+    draftConflict: 'En nyare version har sparats. Dina ändringar finns kvar här. Kopiera texten du vill behålla innan du stänger redigeraren och öppnar den senaste versionen.',
+    draftChangedBeforePdf: 'Utkastet ändrades innan PDF-filen skapades. Granska det uppdaterade utkastet och ladda ned det igen.',
+    pdfSavedDownload: 'PDF-filen har sparats. Öppna Sparade PDF-filer om du vill ladda ned den igen.',
     browserPdf: 'Leta efter PDF-filen bland hämtade filer i webbläsaren eller i Filer på mobilen.',
     aiUnavailable: 'Minna är inte tillgänglig just nu. Det du har sparat finns kvar.',
     tryAgain: 'Försök igen', loading: 'Vänta lite…',
@@ -347,7 +365,8 @@ export interface AutobiographyContentProps {
   editor: string | null; history: StoryEdit[] | null; exports: RealExport[] | null;
   blocked: boolean; busy: boolean; ambiguousEdit: boolean; usageBlocked: boolean; writingAvailable: boolean;
   privacyReady: boolean; privacyFailed: boolean; generationControls: ReactNode;
-  memoriesLoading?: boolean; memoriesUnavailable?: boolean; historyLoading?: boolean; exportsLoading?: boolean;
+  memoriesLoading?: boolean; memoriesUnavailable?: boolean; memoriesComplete?: boolean;
+  historyLoading?: boolean; exportsLoading?: boolean; editorConflict?: boolean;
   onEdit(): void; onChangeEditor(value: string): void; onSave(): void; onCancel(): void;
   onSelectDraft(draft: RealDraft): void; onLoadHistory(): void; onLoadExports(): void;
   onExport(): void; onDownloadExport(metadata: RealExport): void; onReviewMemories(): void; onShareMemory(): void;
@@ -355,7 +374,8 @@ export interface AutobiographyContentProps {
 }
 export function AutobiographyContent(props: AutobiographyContentProps) {
   const { language, storyLanguage, draft, drafts, memories, editor, history, exports, blocked, busy, ambiguousEdit,
-    usageBlocked, writingAvailable, privacyReady, privacyFailed, generationControls, memoriesLoading = false, memoriesUnavailable = false, historyLoading, exportsLoading,
+    usageBlocked, writingAvailable, privacyReady, privacyFailed, generationControls, memoriesLoading = false, memoriesUnavailable = false,
+    memoriesComplete = true, historyLoading, exportsLoading, editorConflict,
     onEdit, onChangeEditor, onSave, onCancel, onSelectDraft, onLoadHistory, onLoadExports, onExport,
     onDownloadExport, onReviewMemories, onShareMemory, onUseSavedWords } = props;
   const t = realCopy[language], copy = storyContentCopy[language];
@@ -372,7 +392,17 @@ export function AutobiographyContent(props: AutobiographyContentProps) {
     return memories.filter(memory => memory.status === 'confirmed' &&
       memory.version > (sourceVersions.get(memory.id) ?? 0)).length;
   }, [draft, memories]);
-  const showUpdate = updatedMemoryCount > 0 && !memoriesLoading && !memoriesUnavailable && editor === null;
+  const removedSources = useMemo(() => {
+    if (!draft) return false;
+    const statuses = new Map(memories.map(memory => [memory.id, memory.status]));
+    return draft.source_memories.some(({ memory_id }) => {
+      const status = statuses.get(memory_id);
+      return status === undefined
+        ? memoriesComplete && draft.verification.status === 'stale_sources'
+        : status !== 'confirmed';
+    });
+  }, [draft, memories, memoriesComplete]);
+  const showUpdate = (updatedMemoryCount > 0 || removedSources) && !memoriesLoading && !memoriesUnavailable && editor === null;
   const savedWordsAction = onUseSavedWords &&
     <Button language={language} label={copy.useSavedWords} onPress={onUseSavedWords} disabled={blocked} primary={!memories.length} />;
   const creation = memoriesLoading ? <Note language={language}>{t.loadingMemories}</Note>
@@ -401,8 +431,13 @@ export function AutobiographyContent(props: AutobiographyContentProps) {
           <Text accessibilityRole="header" accessibilityLanguage={accessibilityLanguages[language]} allowFontScaling style={styles.bookHeading}>{copy.draftHeading}</Text>
         </View>
         {showUpdate && <View style={styles.progress}>
-          <Note language={language}>{copy.draftMemoryUpdates(updatedMemoryCount)}</Note>
-          <Disclosure language={language} label={copy.updateMyStory} open={versionOpen} onChange={setVersionOpen}>{creation}</Disclosure>
+          {updatedMemoryCount > 0 && <Note language={language}>{copy.draftMemoryUpdates(updatedMemoryCount)}</Note>}
+          {removedSources && <Note language={language}>{copy.sourcesRemoved}</Note>}
+          <Disclosure language={language} label={copy.updateMyStory} open={versionOpen} onChange={setVersionOpen}>
+            {draft.status === 'edited' && <Note language={language}>{copy.keepEditedVersion}</Note>}
+            {creation}
+          </Disclosure>
+          <Note language={language}>{copy.previousDraftPdf}</Note>
         </View>}
         {editor === null && <>
           <View style={styles.actions}>
@@ -418,7 +453,8 @@ export function AutobiographyContent(props: AutobiographyContentProps) {
             <Text accessibilityLanguage={accessibilityLanguages[language]} allowFontScaling style={styles.heading}>{t.editor}</Text>
             <TextInput accessibilityLabel={t.editor} accessibilityLanguage={accessibilityLanguages[language]} allowFontScaling value={editor}
               multiline maxLength={20_000} editable={!busy && !ambiguousEdit} style={[styles.input, styles.editor]} onChangeText={onChangeEditor} />
-            <Button language={language} label={t.save} onPress={onSave} disabled={blocked || !editor.trim() || editor === draft.content} primary />
+            {editorConflict && <Note language={language}>{copy.draftConflict}</Note>}
+            <Button language={language} label={t.save} onPress={onSave} disabled={blocked || editorConflict || !editor.trim() || editor === draft.content} primary />
             <Button language={language} label={t.cancel} onPress={onCancel} disabled={busy} />
           </>}
       </View>
@@ -440,7 +476,10 @@ export function AutobiographyContent(props: AutobiographyContentProps) {
       </ReadSection>
       <Disclosure language={language} label={copy.pdfDetails}><Note language={language}>{web ? copy.browserPdf : copy.pdfShort}</Note><Note language={language}>{t.pdfNotice}</Note></Disclosure>
       {!memoriesUnavailable && !showUpdate &&
-        <Disclosure language={language} label={t.createVersion} open={versionOpen} onChange={setVersionOpen}>{creation}</Disclosure>}
+        <Disclosure language={language} label={t.createVersion} open={versionOpen} onChange={setVersionOpen}>
+          {draft.status === 'edited' && <Note language={language}>{copy.keepEditedVersion}</Note>}
+          {creation}
+        </Disclosure>}
     </>}
     <ReadSection language={language} label={t.pdfVersions} loaded={exports !== null} busy={exportsLoading ?? busy}
       disabled={blocked || editor !== null} onLoad={onLoadExports}>

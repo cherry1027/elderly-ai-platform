@@ -5,7 +5,7 @@ import type { AuthUser } from '../auth/client';
 import { continueStoryProject, listStorySessions, StoryProjectsError, type StoryProject } from '../api/story-projects';
 import type { AudioRecording } from '../api/audio-transcripts';
 import type { StoryEdit } from '../api/story-drafts';
-import { createNativeRecorder, createRecordingId, MAX_RECORDING_MS, type RecordingDriver } from '../audio/native-recorder';
+import { createNativeRecorder, createRecordingId, hasSleepingBrowserRecording, MAX_RECORDING_MS, type RecordingDriver } from '../audio/native-recorder';
 import { RecordingWakeLock } from '../audio/RecordingWakeLock';
 import { LargeButton } from '../components/LargeButton';
 import { AccountAction } from '../components/AccountPresentation';
@@ -34,12 +34,26 @@ import { VoiceAction, VoiceRecordingControls } from './VoiceRecordingControls';
 import { SpeechBytesCache } from './speech-bytes-cache';
 import { OriginalWordsEvidence } from './OriginalWordsEvidence';
 
+export type WorkspaceSection = 'chat' | 'memories' | 'book';
 interface Props {
   language: Language; user: AuthUser; project: StoryProject; config: RealAiConfig;
   getAccessToken(expectedUserId: string): Promise<string | null>; onBack(): void; onSignOut(): void;
-  initialTab?: 'chat' | 'memories' | 'book'; initialDraftId?: string; onAuthenticationFailure?(): void; onStoryDetails?(): void;
+  initialTab?: WorkspaceSection; initialDraftId?: string; onAuthenticationFailure?(): void; onStoryDetails?(): void;
+  onResumePosition?(section: WorkspaceSection, draftId?: string): void;
+  resumeExistingStory?: boolean;
 }
-type Pending = { key: string; operationId?: string; assistantId?: string; inputType?: 'typed'; textDigest?: string; voice?: true; voiceTranscriptId?: string; kind: 'transcription' | 'conversation' | 'generation' | 'speech' };
+type Pending = {
+  key: string;
+  kind: 'transcription' | 'conversation' | 'generation' | 'speech';
+  operationId?: string;
+  assistantId?: string;
+  inputType?: 'typed';
+  textDigest?: string;
+  voice?: true;
+  voiceTranscriptId?: string;
+  ordinaryRecording?: true;
+  liveInputNotSubmitted?: true;
+};
 type Activity = 'recording' | 'recording-limit' | 'speech' | 'story' | 'pdf' | 'checking' | 'saving';
 type TypedOutbox = { key: string; text: string };
 type Resource = 'transcripts' | 'messages' | 'memories' | 'drafts' | 'history' | 'exports';
@@ -102,7 +116,7 @@ function AvailabilityNotice({ language }: { language: Language }) {
 export function RealStoryWorkspace(props: Props) {
   return <Workspace key={`${props.user.id}:${props.project.id}:${props.project.language}`} {...props} />;
 }
-function Workspace({ language, user, project, config, getAccessToken, onBack, onSignOut, initialTab = 'chat', initialDraftId, onAuthenticationFailure, onStoryDetails }: Props) {
+function Workspace({ language, user, project, config, getAccessToken, onBack, onSignOut, initialTab = 'chat', initialDraftId, onAuthenticationFailure, onStoryDetails, onResumePosition, resumeExistingStory }: Props) {
   const t = realCopy[language], locale = accessibilityLanguages[language], privacy = usePdfPrivacy();
   const contentScroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const conversationCopy = conversationModeCopy[language], storyCopy = storyContentCopy[language];
@@ -156,6 +170,7 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
   const [voiceStartMs, setVoiceStartMs] = useState<number | null>(null);
   const [liveStartMs, setLiveStartMs] = useState<number | null>(null);
   const [liveConsentOpen, setLiveConsentOpen] = useState(false);
+  const [liveEngaged, setLiveEngaged] = useState(false);
   const [liveStatus, setLiveStatus] = useState<'connecting' | 'listening' | 'limit' | 'thinking' | 'speaking' | 'saving' | null>(null);
   const liveDriver = useRef<LiveTalkDriver | null>(null);
   const liveRecording = useRef<LiveTalkRecording | null>(null);
@@ -174,9 +189,11 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
   const speech = useRef(new Map<string, SpeechMetadata>()), latest = useRef({ onBack, onSignOut, privacy, onAuthenticationFailure, onStoryDetails });
   const speechNeedsCheck = useRef(new Set<string>());
   const stopRecordingAction = useRef<(atLimit?: boolean) => void>(() => {});
-  const voiceConsent = useRef<string | null>(null), consentIntent = useRef<{ epoch: number; scope: string } | null>(null);
+  const voiceConsent = useRef<string | null>(null), consentIntent = useRef<{ epoch: number; scope: string; send?: boolean } | null>(null);
+  const readOnlyResume = useRef(resumeExistingStory);
   const voiceContext = useRef({ capabilities, usageBlocked, sessionId });
-  const voiceScope = () => `${user.id}:${project.id}:${project.language}:${voiceContext.current.sessionId}`;
+  const voiceScope = (id = voiceContext.current.sessionId) => `${user.id}:${project.id}:${project.language}:${id}`;
+  const newRecorder = (key: string) => createNativeRecorder(undefined, { key, canRetain: () => !pending.current });
   const placedTranscriptIds = useMemo(() => new Set(messages.map(message => message.source_transcript_id).filter(Boolean)), [messages]);
   const unplacedTranscripts = useMemo(() => transcripts.filter(source => !placedTranscriptIds.has(source.transcript_id)), [transcripts, placedTranscriptIds]);
   const draft = drafts.find(item => item.draft_id === selected) ?? drafts[0] ?? null;
@@ -184,11 +201,17 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
   const hasConfirmedMemories = memories.some(item => item.status === 'confirmed');
   useLayoutEffect(() => { latest.current = { onBack, onSignOut, privacy, onAuthenticationFailure, onStoryDetails }; voiceContext.current = { capabilities, usageBlocked, sessionId };
     currentSection.current = tab; chosenDraft.current = selected; currentDraft.current = draft; });
+  const resumeDraftId = selected ?? draft?.draft_id;
+  useLayoutEffect(() => { onResumePosition?.(tab, resumeDraftId); }, [onResumePosition, tab, resumeDraftId]);
 
   function clearLatestReply() { latestReply.current = null; setLatestReplyId(null); setReplyAnchor(null); }
   function presentReply(message: RealMessage) {
     latestReply.current = message.id; setLatestReplyId(message.id);
     const y = replyLayouts.current.get(message.id); setReplyAnchor(y === undefined ? null : { id: message.id, y });
+  }
+  function presentRecordedTurn(turn: RealTurn) {
+    setMessages(previous => appendUnique(previous, [turn.user_message, turn.message], item => item.id).sort((a, b) => a.sequence - b.sequence));
+    presentReply(turn.message);
   }
   const recordMessageLayout = useCallback((id: string, y: number) => {
     if (!mounted.current || !active.current || !Number.isFinite(y) || y < 0) return;
@@ -239,7 +262,7 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
     voiceConsent.current = null; consentIntent.current = null; setConsentOpen(false); setVoiceReplySending(false); setSafeReplyId(null);
     setGenerationConsent(false); setPlaying(false); setSavedWordsOpen(false); setFinishRequested(false);
     setTextDraft(''); setTextSending(false);
-    setLiveConsentOpen(false); setLiveStatus(null); setLiveStartMs(null);
+    setLiveConsentOpen(false); setLiveEngaged(false); setLiveStatus(null); setLiveStartMs(null);
     setPages(emptyPages());
   };
   const scope = (signal: AbortSignal, id = sessionId): RealScope => {
@@ -295,6 +318,26 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
           try {
             const saved = await readSavedOperation({ ...scope(abort.signal), timeoutMs: 5000 }, existing);
             check();
+            if (pending.current?.key === existing.key && saved.kind === existing.kind && saved.status === 'completed') {
+              if (saved.recordedTurn) {
+                presentRecordedTurn(saved.recordedTurn);
+                // The operation holds the original turn, not current review decisions.
+                if (saved.recordedTurn.memories.length) updateRead('memories', { loaded: false, error: '' });
+                setSafeReplyId(null); setNotice(t.spokenReplyReady);
+                // The voice request was already sent. This fallback can only read prepared audio.
+                pending.current = null; setUnresolved(null);
+                recoverPreparedSpeech(saved.recordedTurn.message);
+                return;
+              }
+              if (saved.savedTranscript) {
+                const transcript = saved.savedTranscript;
+                setTranscripts(previous => [transcript, ...previous.filter(item => item.transcript_id !== transcript.transcript_id)]);
+                await releaseSavedRecording(check);
+                pending.current = null; setUnresolved(null);
+                setSafeReplyId(transcript.transcript_id); setNotice(t.replyNotReady);
+                return;
+              }
+            }
             if (saved.kind === existing.kind && saved.status === 'failed' &&
                 pending.current?.key === existing.key) {
               pending.current = null; setUnresolved(null);
@@ -453,6 +496,9 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
       const existing = sessions.find(item => item.status === 'active');
       if (!existing && continuing.current) { setAmbiguousEdit(true); setNotice(t.uncertain); return; }
       let id = existing?.id;
+      const readOnly = readOnlyResume.current;
+      readOnlyResume.current = false;
+      if (!id && readOnly) { setSuspended(true); return; }
       if (!id) {
         continuing.current = true; setContinuationBusy(true);
         try { id = (await continueStoryProject({ ...options, projectId: project.id, expectedLanguage: project.language })).session.id; }
@@ -472,6 +518,15 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
       loadSection(currentSection.current, force, id);
       if (force) for (const resource of Object.keys(reads.current) as Resource[]) {
         if (reads.current[resource].loaded) void loadResource(resource, true, id);
+      }
+      const recoveryScope = voiceScope(id);
+      if (currentSection.current === 'chat' && !recorder.current && !pending.current && hasSleepingBrowserRecording(recoveryScope)) {
+        recorder.current = newRecorder(recoveryScope);
+        const recovered = await recorder.current.recoverAfterSleep?.(); check();
+        if (recovered?.recording) {
+          audio.current = recovered.recording; setLocalRecording(recovered.recording);
+          setDuration(recovered.recording.durationMs); setNotice(t.sleepRecordingReady);
+        } else if (recovered) setNotice(t.sleepRecordingLost);
       }
     })().catch(error => {
       if (!mounted.current || !active.current || stamp !== epoch.current || abort.signal.aborted) return;
@@ -503,7 +558,11 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
         epoch.current++; controller.current?.abort(); locked.current = false; cleanupAudio(); clearPrivate();
         setBusy(false); setSuspended(true); setNotice('');
         // Retain only an operation ID for same-owner reconciliation, never audio or story wording.
-        if (pending.current?.inputType === 'typed' && !pending.current.textDigest) {
+        if (pending.current?.liveInputNotSubmitted) {
+          // Live Talk can reserve before Done, but the server cannot save
+          // any transcript before it receives that explicit stop frame.
+          pending.current = null; setUnresolved(null);
+        } else if (pending.current?.inputType === 'typed' && !pending.current.textDigest) {
           // Hashing had not completed: no typed POST can have been dispatched.
           pending.current = null; setUnresolved(null);
         } else if (isTalkPreview() && pending.current?.kind === 'speech' && pending.current.assistantId === pending.current.key) {
@@ -521,9 +580,11 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
   }, []);
 
   function readSavedOperation(owned: RealScope, action: Pending) {
-    const typed = action.inputType === 'typed' ? [true] as const : [] as const;
-    return action.operationId ? getRealOperation(owned, action.operationId, ...typed)
-      : findRealOperation(owned, action.kind, action.key, ...typed);
+    const expected = action.inputType === 'typed' ? [true] as const
+      : action.voiceTranscriptId ? [{ sourceTranscriptId: action.voiceTranscriptId }] as const
+      : action.ordinaryRecording ? [{ recording: true }] as const : [] as const;
+    return action.operationId ? getRealOperation(owned, action.operationId, ...expected)
+      : findRealOperation(owned, action.kind, action.key, ...expected);
   }
   function showSavedDraft(result: RealDraft) {
     setDrafts(previous => {
@@ -534,10 +595,17 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
     setSelected(result.draft_id);
     setGenerationConsent(false);
   }
+  function rememberDraftRevision(result: RealDraft) {
+    setDrafts(previous => previous.map(item => item.draft_id !== result.draft_id || item.revision > result.revision ? item : result));
+  }
+  function editMatches(baseline: RealDraft, current: RealDraft, content: string) {
+    return current.draft_id === baseline.draft_id && current.revision === baseline.revision + 1 && current.content === content;
+  }
   const checkSaved = () => {
     if (!sessionId) { open(); return; }
     void run(async (signal, check) => {
       let completedTyped: RealTurn | null = null, typedFailed = false, failedVoiceId: string | null = null;
+      let completedRecording: RealTurn | undefined, savedTranscript: RealTranscript | undefined;
       let recordingRejected = false, speechFailed = false;
       let completedDraft: RealDraft | undefined;
       if (pending.current) {
@@ -567,6 +635,8 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
         if (state.status === 'failed' && action.voiceTranscriptId) failedVoiceId = action.voiceTranscriptId;
         recordingRejected = state.status === 'failed' && state.kind === 'transcription' && state.error_code === 'AI_INVALID_RESPONSE';
         completedDraft = state.generatedDraft;
+        completedRecording = state.recordedTurn;
+        savedTranscript = state.savedTranscript;
         if (expectedTyped && state.status === 'completed') {
           if (!state.typedTurn || !action.textDigest) throw new RealAiError('invalid-response');
           const turn = decodeRealTextTurn(state.typedTurn, scope(signal), undefined, state.operation_id);
@@ -585,15 +655,23 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
           speechFailed = true;
           setRenewSpeech(previous => new Set(previous).add(assistantId));
         }
-        if (state.status === 'completed' && audio.current) {
-          if (liveRecording.current) { await liveRecording.current.dispose(); liveRecording.current = null; }
-          else await recorder.current?.discard(audio.current);
-          check(); audio.current = null; setLocalRecording(null);
-        }
+        if (state.status === 'completed' && audio.current) await releaseSavedRecording(check);
       }
+      const originalEdit = editingDraft.current;
+      const ownedDraft = originalEdit && editor !== null ? await getRealDraft(scope(signal), originalEdit.draft_id) : null;
+      check();
       if (!completedDraft || !reads.current.drafts.loaded) await refresh(signal, check, sessionId);
       check(); pending.current = null; setUnresolved(null);
       if (completedDraft) showSavedDraft(completedDraft);
+      if (completedRecording) {
+        presentRecordedTurn(completedRecording);
+        speechNeedsCheck.current.add(completedRecording.message.id);
+      }
+      if (savedTranscript) {
+        const transcript = savedTranscript;
+        setTranscripts(previous => [transcript, ...previous.filter(item => item.transcript_id !== transcript.transcript_id)]);
+        setSafeReplyId(transcript.transcript_id);
+      }
       if (completedTyped) {
         // The newest verified turn may lie beyond the first 100 saved messages.
         const turn = completedTyped;
@@ -603,8 +681,11 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
       }
       // Only a verified failed operation permits another deliberate paid attempt.
       if (failedVoiceId) setSafeReplyId(failedVoiceId);
-      setAmbiguousEdit(false); editingDraft.current = null; setEditor(null);
-      setNotice(completedDraft ? t.bookCreated : typedFailed ? t.textNotSent : failedVoiceId ? t.replyNotReady
+      setAmbiguousEdit(false);
+      const editorSaved = !!(originalEdit && ownedDraft && editor !== null && editMatches(originalEdit, ownedDraft, editor));
+      if (ownedDraft) rememberDraftRevision(ownedDraft);
+      if (!originalEdit || editorSaved) { editingDraft.current = null; setEditor(null); }
+      setNotice(editorSaved ? t.saved : completedDraft ? t.bookCreated : typedFailed ? t.textNotSent : failedVoiceId || savedTranscript ? t.replyNotReady
         : recordingRejected ? t.recordingNotTranscribed : speechFailed ? t.spokenReplyFailed : t.checked);
     }, undefined, 'checking');
   };
@@ -617,6 +698,19 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
     });
   };
   const replyAllowed = () => !!voiceContext.current.capabilities?.conversation && !voiceContext.current.usageBlocked && !serviceBlocked && !mediaPrivacy.isBlocked();
+  async function releaseSavedRecording(check: () => void) {
+    const captured = audio.current;
+    audio.current = null; setLocalRecording(null);
+    if (!captured) return;
+    try {
+      if (liveRecording.current) { await liveRecording.current.dispose(); liveRecording.current = null; }
+      else await recorder.current?.discard(captured);
+    } catch {
+      // The completed write is authoritative even when local cleanup must be retried.
+      cleanupAudio();
+    }
+    check();
+  }
   function receiveReplyProgress(key: string, check: () => void) {
     return (event: RealConversationProgress) => {
       check();
@@ -640,14 +734,19 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
       playback.current?.prepareStream?.();
     }
   }
+  function recoverPreparedSpeech(message: RealMessage) {
+    speechNeedsCheck.current.add(message.id);
+    if (!autoplayStopped.current && currentSection.current === 'chat' && modeRef.current === 'voice' &&
+        voiceConsent.current === voiceScope() && voiceContext.current.capabilities?.speech) nextSpokenReply.current = message;
+  }
   async function voiceReply(signal: AbortSignal, check: () => void, transcript: RealTranscript, key: string) {
     check();
     pending.current = { key, kind: 'conversation', voiceTranscriptId: transcript.transcript_id };
     setSafeReplyId(null); clearLatestReply(); setVoiceReplySending(true);
     const showSaved = (result: RealTurn) => {
       setReplyPreview(null);
-      setMessages(previous => appendUnique(previous, [result.user_message, result.message], item => item.id).sort((a, b) => a.sequence - b.sequence));
-      setMemories(previous => appendUnique(previous, result.memories, item => item.id)); presentReply(result.message); setNotice(t.recordingSaved);
+      presentRecordedTurn(result);
+      setMemories(previous => appendUnique(previous, result.memories, item => item.id)); setNotice(t.recordingSaved);
     };
     const autoplay = currentSection.current === 'chat' && modeRef.current === 'voice' &&
       voiceConsent.current === voiceScope() && !!voiceContext.current.capabilities?.speech;
@@ -676,6 +775,11 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
             if (mounted.current && active.current) showTiming();
           }, () => {
             if (mounted.current && active.current) setPlaying(false);
+          }, () => {
+            if (mounted.current && active.current && !signal.aborted && canAutoplay()) {
+              if (verifiedAudio && audioStartedAt === undefined) recoverPreparedSpeech(turn.message);
+              setNotice(t.spokenReplyReady);
+            }
           });
         },
         ...(streaming ? { onSpeechChunk(bytes: Uint8Array) {
@@ -744,7 +848,7 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
       // A time limit retains the clip. Only the arrow authorizes a write.
       if (userGesture) {
         const key = createRecordingId();
-        beginOperation({ key, kind: 'transcription', voice: true });
+        beginOperation({ key, kind: 'transcription', voice: true, ordinaryRecording: true });
         await transcribeAndReply(signal, check, recorded, key);
       }
     }, undefined, userGesture ? 'recording' : atLimit ? 'recording-limit' : null);
@@ -769,7 +873,7 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
     if (capabilities.speech) playback.current ??= createRealPlayback();
     void run(async (_signal, check) => {
       if (playback.current) await playback.current.stop(); check(); setPlaying(false);
-      recorder.current ??= createNativeRecorder();
+      recorder.current ??= newRecorder(voiceScope());
       const allowed = await recorder.current.requestPermission(); check();
       if (!allowed) { setNotice(t.permission); return; }
       await recorder.current.start(); check(); capturing.current = true; setRecording(true); setDuration(0);
@@ -787,13 +891,21 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
   const acceptConsent = () => {
     const intent = consentIntent.current;
     if (!intent || !mounted.current || !active.current || intent.epoch !== epoch.current || intent.scope !== voiceScope()) return;
-    voiceConsent.current = intent.scope; cancelConsent(); beginCapture();
+    voiceConsent.current = intent.scope; cancelConsent();
+    if (intent.send) retryRecording(); else beginCapture();
   };
   const retryRecording = () => {
-    if (!audio.current || locked.current || unresolved || ambiguousEdit || usageBlocked || serviceBlocked || voiceConsent.current !== voiceScope()) return;
+    if (!mounted.current || !active.current || authenticationBlocked.current || bootstrap.current || !sessionId || !capabilities?.transcription ||
+        !audio.current || locked.current || unresolved || ambiguousEdit || usageBlocked || serviceBlocked || mediaPrivacy.isBlocked()) return;
+    if (voiceConsent.current !== voiceScope()) {
+      consentIntent.current = { epoch: epoch.current, scope: voiceScope(), send: true }; setConsentOpen(true); return;
+    }
+    rememberMode('voice');
+    if (capabilities?.speech) playback.current ??= createRealPlayback();
     prepareVoiceReply();
     const captured = audio.current, key = createRecordingId();
-    void run((signal, check) => transcribeAndReply(signal, check, captured, key), { key, kind: 'transcription', voice: true }, 'recording');
+    void run((signal, check) => transcribeAndReply(signal, check, captured, key),
+      { key, kind: 'transcription', voice: true, ...(!liveRecording.current ? { ordinaryRecording: true } : {}) }, 'recording');
   };
   // Owned reads restore explicit continuation after privacy clearing. A partial
   // message page cannot prove that a transcript has no saved conversation turn.
@@ -853,7 +965,7 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
       if (playback.current && Platform.OS !== 'web') await playback.current.stop();
       check(); setPlaying(false);
       if (currentSection.current !== 'chat') return;
-      const current = scope(signal);
+      const current = automatic && checkingSpeech ? { ...scope(signal), timeoutMs: 5000 } : scope(signal);
       let metadata = cached, bytes: Uint8Array | undefined, fromCache = false, expired = renewing;
       // One deliberate Listen may reuse owned audio or prepare one fresh clip.
       // Only verified free-read expiry authorizes moving to preparation below.
@@ -880,6 +992,7 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
           }
         }
         if (!metadata && checkingSpeech) {
+          if (automatic) { setNotice(t.spokenReplyInterrupted); return; }
           let state;
           try { state = await findRealOperation(current, 'speech', message.id); check(); }
           catch (error) {
@@ -893,7 +1006,7 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
             setNotice(state.status === 'failed' ? t.spokenReplyFailed : t.voiceExpired);
             return;
           }
-          if (state || automatic || expired) { setNotice(t.spokenReplyInterrupted); return; }
+          if (state || expired) { setNotice(t.spokenReplyInterrupted); return; }
           // An explicit tap may use the same key when no claim exists. It
           // cannot duplicate an in-flight request that claims that key first.
         }
@@ -963,7 +1076,7 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
     nextSpokenReply.current = null;
     if (tab === 'chat' && mode === 'voice' && !suspended && !unresolved &&
         voiceConsent.current && capabilities?.speech && !usageBlocked && !serviceBlocked) speakCurrent.current(reply, true);
-  }, [busy, opening, recording, localRecording, finishRequested, tab, mode, suspended, unresolved, capabilities, usageBlocked, serviceBlocked]);
+  }, [busy, opening, recording, localRecording, finishRequested, tab, mode, suspended, unresolved, capabilities, usageBlocked, serviceBlocked, notice]);
   const stopVoice = () => {
     if (!playback.current) return;
     autoplayStopped.current = true;
@@ -994,6 +1107,33 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
         result = await generateRealDraft(scope(signal), action.key);
       } catch (error) {
         check();
+        // This exact server response means the review changed and the draft transaction rolled back.
+        if (error instanceof RealAiError && error.status === 409 && error.code === 'STORY_REVIEW_CHANGED') {
+          setGenerationConsent(false);
+          updateRead('memories', { loaded: false, loading: true, error: '' });
+          try {
+            const current = await getRealMemories({ ...scope(signal), timeoutMs: 5000 }); check();
+            setMemories(current);
+            setPages(previous => ({ ...previous, memories: current.length === 100 ? 100 : null }));
+            updateRead('memories', { loaded: true, loading: false });
+          } catch (readError) {
+            check();
+            if (readFailure(readError)) return;
+            updateRead('memories', { loading: false, error: failureMessage(readError) });
+          }
+          setNotice(storyCopy.reviewChanged);
+          return;
+        }
+        if (error instanceof RealAiError && error.status === 422 && error.code === 'DRAFT_VERIFICATION_FAILED') {
+          setGenerationConsent(false);
+          setNotice(storyCopy.draftVerificationFailed);
+          return;
+        }
+        if (error instanceof RealAiError && error.status === 409 && error.code === 'STORY_CONTEXT_LIMIT') {
+          setGenerationConsent(false);
+          setNotice(storyCopy.storyContextLimit);
+          return;
+        }
         if (!(error instanceof RealAiError) || !error.mayHaveWritten || error.kind === 'authentication') throw error;
         setActivity('checking');
         const saved = await readSavedOperation({ ...scope(signal), timeoutMs: 5000 }, { ...action, operationId: error.operationId })
@@ -1013,11 +1153,36 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
   const saveEdit = () => {
     if (!draft || editor === null || unresolved || ambiguousEdit) return;
     const before = editingDraft.current ?? draft, content = editor;
-    void run(async (signal, check) => { const result = await editRealDraft(scope(signal), before, content); check();
-      setDrafts(previous => previous.map(item => item.draft_id === result.draft_id ? result : item)); editingDraft.current = null; setEditor(null); setHistory(null); setNotice(t.saved);
+    if (before.revision !== draft.revision) return;
+    void run(async (signal, check) => {
+      let result: RealDraft;
+      try { result = await editRealDraft(scope(signal), before, content); }
+      catch (error) {
+        check();
+        if (!(error instanceof RealAiError) || (error.kind !== 'conflict' && !error.mayHaveWritten)) throw error;
+        try { result = await getRealDraft({ ...scope(signal), timeoutMs: 5000 }, before.draft_id); }
+        catch (readError) {
+          if (readError instanceof StoryProjectsError && readError.kind === 'authentication') throw readError;
+          throw error;
+        }
+        check();
+        if (!editMatches(before, result, content)) {
+          if (result.revision <= before.revision) throw error;
+          // Keep local edits available without applying them over a newer revision.
+          rememberDraftRevision(result);
+          return;
+        }
+      }
+      check(); rememberDraftRevision(result); editingDraft.current = null; setEditor(null); setHistory(null); setNotice(t.saved);
     }, undefined, 'saving');
   };
   const showHistory = () => { void loadResource('history', !!reads.current.history.error); };
+  async function refreshSavedPdfs(owned: RealScope, check: () => void) {
+    const items = await getRealExports(owned); check();
+    setExports(items); setPages(previous => ({ ...previous, exports: items.length === 100 ? 100 : null }));
+    updateRead('exports', { loaded: true, loading: false, error: '' });
+    return items;
+  }
   const sharePdf = () => {
     if (!draft || editor !== null || !privacy.ready || privacy.failed || unresolved || ambiguousEdit || busy) return;
     const captured = draft;
@@ -1025,22 +1190,56 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
       releasePdf(); const store = latest.current.privacy.createStore(user.id); pdfStore.current = store;
       const refreshExports = reads.current.exports.loaded;
       try {
-        const bytes = await exportRealDraft(scope(signal), captured);
-        let handle;
+        const owned = scope(signal);
+        let bytes: Uint8Array, recovered = false;
         try {
+          bytes = await exportRealDraft(owned, captured);
+        } catch (error) {
           check();
-          updateRead('exports', { loaded: false, loading: false, error: '' });
-          setExports(null); setPages(previous => ({ ...previous, exports: null }));
-          handle = await store.save(bytes); check();
-        } finally { bytes.fill(0); }
-        latest.current.privacy.rememberReturn(user.id, project.id, captured.draft_id);
-        await store.share(handle); check();
-        await store.discard(handle); check();
+          if (!(error instanceof RealAiError)) throw error;
+          if (error.kind === 'conflict' && !error.mayHaveWritten) {
+            const current = await getRealDraft({ ...owned, timeoutMs: 5000 }, captured.draft_id); check();
+            rememberDraftRevision(current); setNotice(storyCopy.draftChangedBeforePdf);
+            return;
+          }
+          if (!error.mayHaveWritten || error.kind === 'authentication') throw error;
+          const items = await refreshSavedPdfs({ ...owned, timeoutMs: 5000 }, check).catch((readError: unknown) => {
+            if (readError instanceof StoryProjectsError && readError.kind === 'authentication') throw readError;
+            throw error;
+          });
+          const saved = items.find(item => item.draft_id === captured.draft_id && item.draft_version === captured.version &&
+            item.draft_revision === captured.revision && item.title === project.title && item.include_title_page && item.include_page_numbers);
+          if (!saved) throw error;
+          try { bytes = await downloadRealExport(owned, saved); }
+          catch (readError) {
+            check();
+            if (readError instanceof StoryProjectsError && readError.kind === 'authentication') throw readError;
+            setNotice(storyCopy.pdfSavedDownload);
+            return;
+          }
+          recovered = true;
+        }
+        try {
+          let handle;
+          try {
+            check();
+            if (!recovered) {
+              updateRead('exports', { loaded: false, loading: false, error: '' });
+              setExports(null); setPages(previous => ({ ...previous, exports: null }));
+            }
+            handle = await store.save(bytes); check();
+          } finally { bytes.fill(0); }
+          latest.current.privacy.rememberReturn(user.id, project.id, captured.draft_id);
+          await store.share(handle); check();
+          await store.discard(handle); check();
+        } catch {
+          check();
+          setNotice(storyCopy.pdfSavedDownload);
+          return;
+        }
         // Deliver the requested PDF first. A free metadata refresh must not delay download/share.
-        if (refreshExports) try {
-          const items = await getRealExports(scope(signal)); check();
-          setExports(items); setPages(previous => ({ ...previous, exports: items.length === 100 ? 100 : null }));
-          updateRead('exports', { loaded: true, loading: false, error: '' });
+        if (refreshExports && !recovered) try {
+          await refreshSavedPdfs(owned, check);
         } catch (error) {
           check();
           if (readFailure(error)) throw error;
@@ -1096,6 +1295,7 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
       setCorrections({});
       setSavedWordsOpen(false);
       setFinishRequested(false);
+      setLiveEngaged(false);
       setTab(next);
       if (finishing) {
         // Refresh the saved state at this explicit handoff, even after a warm return.
@@ -1187,15 +1387,15 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
     liveDriver.current = driver;
     voiceConsent.current = voiceScope();
     rememberMode('voice');
-    setVoiceStartMs(null); setLiveStartMs(null); setLiveStatus('connecting'); setPlaying(false);
+    setLiveEngaged(true); setVoiceStartMs(null); setLiveStartMs(null); setLiveStatus('connecting'); setPlaying(false);
     const key = createRecordingId();
     void run(async (signal, check, beginOperation) => {
       let output: StreamingPlayback | undefined;
-      let firstVoice = false, keptOutput = false;
+      let firstVoice = false, audible = false, keptOutput = false, savedReply: RealMessage | undefined;
       try {
         const result = await currentDriver.run(scope(signal), key, {
           onOperation(id) {
-            beginOperation({ key, kind: 'transcription', voice: true, operationId: id });
+            beginOperation({ key, kind: 'transcription', voice: true, operationId: id, liveInputNotSubmitted: true });
           },
           onReady() { check(); setLiveStatus('listening'); },
           onLimitReached() { check(); setLiveStatus('limit'); },
@@ -1207,10 +1407,17 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
               setLiveStatus('speaking');
               output = playback.current?.openStream?.(playedAt => {
                 if (active.current && mounted.current && !signal.aborted) {
+                  audible = true;
                   setLiveStartMs(Math.max(0, Math.round(playedAt - submittedAt)));
                 }
               }, () => {
                 if (active.current && mounted.current) setPlaying(false);
+              }, () => {
+                if (savedReply && active.current && mounted.current && !signal.aborted &&
+                    !autoplayStopped.current && currentSection.current === 'chat') {
+                  if (!audible) recoverPreparedSpeech(savedReply);
+                  setNotice(t.spokenReplyReady);
+                }
               });
             }
             if (output?.push(pcm)) setPlaying(true);
@@ -1222,9 +1429,11 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
         setTranscripts(previous => [result.transcript, ...previous.filter(item => item.transcript_id !== result.transcript.transcript_id)]);
         if (result.turn) {
           const turn = result.turn;
-          setMessages(previous => appendUnique(previous, [turn.user_message, turn.message], item => item.id).sort((a, b) => a.sequence - b.sequence));
-          setMemories(previous => appendUnique(previous, turn.memories, item => item.id)); presentReply(turn.message);
+          savedReply = turn.message;
+          presentRecordedTurn(turn);
+          setMemories(previous => appendUnique(previous, turn.memories, item => item.id));
           setNotice(keptOutput ? (result.memoriesChecked ? t.recordingSaved : t.liveWordsSaved) : t.spokenReplyReady);
+          if (!keptOutput) recoverPreparedSpeech(turn.message);
         } else {
           setSafeReplyId(result.transcript.transcript_id);
           setNotice(t.recordingSavedReplyLater);
@@ -1249,6 +1458,21 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
         if (mounted.current && active.current && !signal.aborted) setLiveStatus(null);
       }
     });
+  };
+  const submitLiveVoice = () => {
+    if (!liveDriver.current || (liveStatus !== 'listening' && liveStatus !== 'limit')) return;
+    // Mark possible submission before handing off to the socket. A send
+    // interrupted during this change must never be treated as unsent.
+    if (pending.current?.liveInputNotSubmitted) pending.current = { ...pending.current, liveInputNotSubmitted: undefined };
+    // The Done gesture can unlock the verified WAV fallback on Safari.
+    autoplayStopped.current = false;
+    playback.current?.prepare?.();
+    playback.current?.prepareStream?.();
+    liveDriver.current.stopInput();
+  };
+  const leaveLiveVoice = () => {
+    if (liveStatus) return;
+    setLiveEngaged(false); setLiveStartMs(null); stopVoice();
   };
   const inputBlocked = busy || suspended || !!unresolved || ambiguousEdit || recording || !!localRecording || mediaBlocked || !chatReady;
   const actionDefaults = { language, disabled: blocked };
@@ -1285,9 +1509,11 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
         : liveStatus === 'limit' ? t.liveLimit : liveStatus === 'thinking' ? t.thinking : liveStatus === 'speaking' ? t.liveSpeaking : t.replySaving}
     </Text>}
     {liveAvailable && !recording && !localRecording && (liveStatus === 'listening' || liveStatus === 'limit'
-      ? <ActionButton language={language} label={t.liveStop} onPress={() => liveDriver.current?.stopInput()} primary />
-      : !liveStatus && <ActionButton language={language} label={t.liveTry} onPress={() => setLiveConsentOpen(true)}
+      ? <ActionButton language={language} label={t.liveStop} onPress={submitLiveVoice} primary />
+      : !liveStatus && <ActionButton language={language} label={liveEngaged ? t.liveContinue : t.liveTry}
+        onPress={liveEngaged ? startLiveVoice : () => setLiveConsentOpen(true)} primary={liveEngaged}
         disabled={blocked || !chatReady || usageBlocked || serviceBlocked || !sessionId} />)}
+    {liveEngaged && !liveStatus && <ActionButton language={language} label={t.liveEnd} onPress={leaveLiveVoice} />}
     {isTalkPreview() && voiceStartMs !== null && note(t.voiceTiming((voiceStartMs / 1000).toLocaleString(locale, {
       minimumFractionDigits: 1, maximumFractionDigits: 1,
     })))}
@@ -1306,7 +1532,7 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
       <VoiceRecordingControls language={language} duration={duration} retained={!recording}
         disabled={busy || !!unresolved} sendDisabled={usageBlocked || serviceBlocked || mediaBlocked || !capabilities?.transcription}
         onDiscard={recording ? discardCapture : discardAudio} onSend={recording ? () => stopCapture(true) : retryRecording} />
-    </> : <>
+    </> : !liveEngaged && <>
       {preferredMode === null && <>
         <Text allowFontScaling accessibilityLanguage={locale} style={styles.speaker}>{t.chooseMode}</Text>
         <View style={styles.modeChoices}>
@@ -1332,7 +1558,7 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
       </View>
     </>}
     <View style={styles.modeChoices}>
-      {preferredMode && !recording && !localRecording && <View style={styles.modeAction}>
+      {preferredMode && !liveEngaged && !recording && !localRecording && <View style={styles.modeAction}>
         <ActionButton {...actionDefaults} label={mode === 'voice' ? conversationCopy.switchToWrite : conversationCopy.switchToVoice}
           onPress={() => chooseMode(mode === 'voice' ? 'write' : 'voice')} />
       </View>}
@@ -1398,7 +1624,7 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
             <OriginalWordsEvidence messages={messages} transcripts={transcripts} language={language} storyLanguage={project.language} />
           </StoryDisclosure>}
         {mode === 'voice' && note(t.speakModeHint)}
-        {!suspended && (recording || playing || activity === 'recording' || activity === 'speech' || voiceReplySending) && <RecordingWakeLock />}
+        {!suspended && (recording || playing || !!liveStatus || activity === 'recording' || activity === 'speech' || voiceReplySending) && <RecordingWakeLock />}
         <View style={styles.thread} testID="real-ai-chat-thread" onLayout={event => { scrollOffsets.current.thread = event.nativeEvent.layout.y; }}>
           {chatReady && !messages.length && !transcripts.length && note(t.noMessages)}
           <ChatMessageHistory messages={messages} language={language} storyLanguage={project.language} blocked={blocked}
@@ -1438,6 +1664,7 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
         {readStates.drafts.loaded && <AutobiographyContent key={`${draft?.draft_id ?? 'empty'}:${draft?.revision ?? 0}`}
         language={language} storyLanguage={project.language} draft={draft} drafts={drafts} memories={memories} editor={editor}
         history={history} exports={exports} memoriesLoading={!readStates.memories.loaded && !readStates.memories.error}
+        memoriesComplete={pages.memories === null} editorConflict={editor !== null && !!editingDraft.current && editingDraft.current.revision !== draft?.revision}
         memoriesUnavailable={!readStates.memories.loaded && !!readStates.memories.error} historyLoading={readStates.history.loading} exportsLoading={readStates.exports.loading} blocked={blocked} busy={busy} ambiguousEdit={ambiguousEdit} usageBlocked={usageBlocked || serviceBlocked}
         writingAvailable={!!capabilities?.writing} privacyReady={privacy.ready} privacyFailed={privacy.failed} generationControls={generationControls}
         onEdit={() => { if (!blocked && active.current && !locked.current && !bootstrap.current && !authenticationBlocked.current) {
@@ -1459,8 +1686,8 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
     {notice === t.auth && <AccountAction language={language} quiet label={t.signOut} onPress={() => leave.requestLeave(() => latest.current.onSignOut())} />}
     {consentOpen && <Modal visible transparent={false} animationType="none" onRequestClose={cancelConsent}>
       <Screen><View accessibilityViewIsModal style={styles.workspace}>
-        <StoryHeading language={language} title={t.consentTitle} />
-        <Text allowFontScaling accessibilityLanguage={locale} style={styles.body}>{t.consent}</Text>
+        <StoryHeading language={language} title={consentIntent.current?.send ? t.sleepRecordingTitle : t.consentTitle} />
+        <Text allowFontScaling accessibilityLanguage={locale} style={styles.body}>{consentIntent.current?.send ? t.sleepRecordingConsent : t.consent}</Text>
         <Text allowFontScaling accessibilityLanguage={locale} style={styles.body}>{t.recordingLimit}</Text>
         <ActionButton language={language} label={t.consentContinue} onPress={acceptConsent} primary />
         <ActionButton language={language} label={t.consentCancel} onPress={cancelConsent} />

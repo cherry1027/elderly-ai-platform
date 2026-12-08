@@ -132,6 +132,25 @@ it.each(['en', 'sv'] as const)('puts Edit and PDF before prose and keeps technic
   await fireEvent.press(screen.getByRole('button', { name: `${t.version} 2 · ${t.revision} 3` }));
   expect(props.onSelectDraft).toHaveBeenCalledWith(older);
 });
+it.each(['en', 'sv'] as const)('offers a fresh version when a previously used memory was left out in %s', async language => {
+  const props = bookProps(language), copy = storyContentCopy[language], t = realCopy[language];
+  props.draft!.verification = { ...props.draft!.verification, status: 'stale_sources', sources_current: false };
+  props.memories = [{ ...reviewed, status: 'rejected', version: 3 }, { ...first, version: 2, status: 'confirmed' }];
+  props.draft!.source_memories.push({ ...props.draft!.source_memories[0], memory_id: first.id, memory_version: 2 });
+  const view = await render(<AutobiographyContent {...props} />);
+  expect(screen.getByText(copy.sourcesRemoved)).toBeOnTheScreen();
+  expect(screen.getByText(copy.previousDraftPdf)).toBeOnTheScreen();
+  expect(screen.getByRole('button', { name: t.export })).toBeEnabled();
+  await fireEvent.press(screen.getByRole('button', { name: copy.updateMyStory }));
+  expect(screen.getByText('Existing deliberate generation controls')).toBeOnTheScreen();
+  expect(props.onExport).not.toHaveBeenCalled();
+  const edited = { ...props.draft!, revision: 2, status: 'edited' as const,
+    verification: { ...props.draft!.verification, status: 'needs_review' as const, checked_revision: 2 } };
+  await view.rerender(<AutobiographyContent {...props} draft={edited} />);
+  expect(screen.getByText(copy.sourcesRemoved)).toBeOnTheScreen();
+  expect(screen.getByText(copy.previousDraftPdf)).toBeOnTheScreen();
+});
+
 it.each(['en', 'sv'] as const)('loads read-only history/PDF lists on first deliberate expansion and retains results in %s', async language => {
   const props = bookProps(language), t = realCopy[language];
   const view = await render(<AutobiographyContent {...props} />);

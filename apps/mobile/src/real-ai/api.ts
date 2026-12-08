@@ -164,6 +164,7 @@ function list<T>(value: unknown, decode: (value: unknown) => T, identity: (item:
 }
 const SAFE_CODES = new Set(['LIVE_AI_DISABLED', 'RATE_LIMITED', 'API_BUSY', 'OPERATION_IN_PROGRESS', 'OPERATION_UNCERTAIN',
   'IDEMPOTENCY_CONFLICT', 'CONVERSATION_CHANGED', 'STORY_CONTEXT_CHANGED', 'NO_CONFIRMED_MEMORIES', 'CLARIFICATION_REQUIRED',
+  'STORY_REVIEW_CHANGED', 'STORY_CONTEXT_LIMIT', 'DRAFT_VERIFICATION_FAILED', 'DRAFT_REVISION_CONFLICT',
   'SPEECH_EXPIRED', 'SUPABASE_UNAVAILABLE', 'REAL_AI_NOT_CONFIGURED', 'REAL_AI_UNCERTAIN', 'REAL_AI_IN_PROGRESS',
   'AI_SPEECH_INVALID_RESPONSE', 'AI_SPEECH_TIMEOUT',
   'TEXT_CHAT_NOT_READY', 'AI_SPENDING_NOT_APPROVED']);
@@ -691,8 +692,10 @@ export interface RealOperation {
   operation_id: string; kind: 'transcription' | 'conversation' | 'generation' | 'speech'; status: 'in_progress' | 'completed' | 'failed' | 'uncertain';
   project_id: string; session_id: string | null; created_at: string; updated_at: string;
   error_code: string | null; result: SpeechMetadata | null; typedTurn?: RealTurn; generatedDraft?: RealDraft;
+  recordedTurn?: RealTurn; savedTranscript?: RealTranscript;
 }
-function decodeOperation(value: unknown, scope: RealScope, id?: string, kind?: RealOperation['kind'], expectedTyped = false): RealOperation {
+type RecoveryInput = boolean | { sourceTranscriptId: string } | { recording: true };
+function decodeOperation(value: unknown, scope: RealScope, id?: string, kind?: RealOperation['kind'], expectedInput: RecoveryInput = false): RealOperation {
   const v = row(value, ['operation_id', 'kind', 'status', 'project_id', 'session_id', 'created_at', 'updated_at', 'error_code', 'result']);
   if (!uuid(v.operation_id) || (id && v.operation_id !== id) || v.project_id !== scope.projectId ||
     (v.kind === 'generation' ? v.session_id !== null : v.session_id !== scope.sessionId) ||
@@ -703,12 +706,23 @@ function decodeOperation(value: unknown, scope: RealScope, id?: string, kind?: R
   // Only results with a decoder that verifies their operation and owner scope
   // are reusable. Other content is reloaded through its normal owned reads.
   let typedTurn: RealTurn | undefined;
-  if (expectedTyped) {
+  if (expectedInput === true) {
     if (v.kind !== 'conversation' ||
       (v.status === 'completed' ? v.error_code !== null || v.result === null :
         v.result !== null || (v.status === 'in_progress' ? v.error_code !== null :
           typeof v.error_code !== 'string' || !/^[A-Z0-9_]{1,80}$/.test(v.error_code)))) invalid();
     if (v.status === 'completed') typedTurn = decodeRealTextTurn(v.result, scope, undefined, v.operation_id as string);
+  }
+  let recordedTurn: RealTurn | undefined, savedTranscript: RealTranscript | undefined;
+  if (typeof expectedInput === 'object') {
+    const expectsTurn = 'sourceTranscriptId' in expectedInput;
+    if (v.kind !== (expectsTurn ? 'conversation' : 'transcription')) invalid();
+    if (v.status === 'completed') {
+      if (v.result === null || v.error_code !== null) invalid();
+      if (expectsTurn) recordedTurn = decodeRecordedTurn(v.result, scope, expectedInput.sourceTranscriptId);
+      else savedTranscript = decodeTranscript(v.result, scope);
+    } else if (v.result !== null || (v.status === 'failed' &&
+      (typeof v.error_code !== 'string' || !/^[A-Z0-9_]{1,80}$/.test(v.error_code)))) invalid();
   }
   const result = v.kind === 'speech' && v.status === 'completed' ? decodeSpeech(v.result, scope, undefined, false) : null;
   let generatedDraft: RealDraft | undefined;
@@ -716,14 +730,15 @@ function decodeOperation(value: unknown, scope: RealScope, id?: string, kind?: R
     if (v.result === null || v.error_code !== null) invalid();
     generatedDraft = decodeDraft(v.result, scope);
   }
-  return { ...v, result, ...(typedTurn ? { typedTurn } : {}), ...(generatedDraft ? { generatedDraft } : {}) } as unknown as RealOperation;
+  return { ...v, result, ...(typedTurn ? { typedTurn } : {}), ...(generatedDraft ? { generatedDraft } : {}),
+    ...(recordedTurn ? { recordedTurn } : {}), ...(savedTranscript ? { savedTranscript } : {}) } as unknown as RealOperation;
 }
-export function getRealOperation(scope: RealScope, id: string, expectedTyped = false) {
-  return execute(scope, `operations/${validateStoryProjectId(id)}`, 'GET', value => decodeOperation(value, scope, id, undefined, expectedTyped));
+export function getRealOperation(scope: RealScope, id: string, expectedInput: RecoveryInput = false) {
+  return execute(scope, `operations/${validateStoryProjectId(id)}`, 'GET', value => decodeOperation(value, scope, id, undefined, expectedInput));
 }
-export function findRealOperation(scope: RealScope, kind: RealOperation['kind'], actionKey: string, expectedTyped = false) {
+export function findRealOperation(scope: RealScope, kind: RealOperation['kind'], actionKey: string, expectedInput: RecoveryInput = false) {
   if (!['transcription', 'conversation', 'generation', 'speech'].includes(kind)) throw new RealAiError('validation');
-  return execute(scope, `operations/by-key/${kind}/${validateStoryProjectId(actionKey)}`, 'GET', value => decodeOperation(value, scope, undefined, kind, expectedTyped));
+  return execute(scope, `operations/by-key/${kind}/${validateStoryProjectId(actionKey)}`, 'GET', value => decodeOperation(value, scope, undefined, kind, expectedInput));
 }
 function decodeSpeech(value: unknown, scope: RealScope, assistantId?: string, requireFresh = true): SpeechMetadata {
   const v = row(value, ['speech_id', 'assistant_message_id', 'language', 'media_type', 'audio_sha256', 'audio_size', 'expires_at', 'status']);

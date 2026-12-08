@@ -19,6 +19,8 @@ export class RecordingFailure extends Error {
 }
 
 export type RecordingStatus = { durationMs: number; isRecording: boolean; interrupted: boolean };
+export type RecordingRecovery = { recording: AudioRecording } | { recording: null };
+export type RecordingSleepScope = { key: string; canRetain: () => boolean };
 export type RecordingDriver = {
   requestPermission(): Promise<boolean>;
   start(): Promise<void>;
@@ -26,7 +28,12 @@ export type RecordingDriver = {
   getStatus(): RecordingStatus;
   discard(recording: AudioRecording): Promise<void>;
   dispose(): Promise<void>;
+  recoverAfterSleep?(): Promise<RecordingRecovery | null>;
 };
+
+/** Only the browser recorder has a tab-local sleep buffer. */
+export function clearSleepingBrowserRecording() {}
+export function hasSleepingBrowserRecording(_scope: string) { return false; }
 
 type NativeRecorder = {
   uri: string | null;
@@ -107,7 +114,7 @@ export function createRecordingId(): string {
   return value;
 }
 
-export function createNativeRecorder(injected?: RecorderDependencies): RecordingDriver {
+export function createNativeRecorder(injected?: RecorderDependencies, _sleep?: RecordingSleepScope): RecordingDriver {
   // Creating a driver does not ask for permission or create a native recorder.
   const dependencies = injected ?? nativeDependencies();
   const lease: CaptureLease = injected

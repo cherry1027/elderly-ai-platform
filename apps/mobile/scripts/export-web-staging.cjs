@@ -22,6 +22,9 @@ function configuration(environment) {
   if (!validateWebStagingConfig(value)) throw new Error('Approved web staging client configuration is required.');
   return value;
 }
+function includesStagingManifest(bundle, config) {
+  return bundle.includes('memyWebStaging') && Object.values(config).every(value => bundle.includes(value));
+}
 function main() {
   const environment = exportEnvironment(process.env), config = configuration(process.env);
   const localPath = path.join(appRoot, WEB_STAGING_CONFIG_NAME);
@@ -31,11 +34,16 @@ function main() {
     if (!fs.existsSync(localPath)) { fs.writeFileSync(localPath, JSON.stringify(config), { mode: 0o600, flag: 'wx' }); temporary = true; }
     const output = path.join(appRoot, OUTPUT);
     fs.rmSync(output, { recursive: true, force: true });
-    const result = spawnSync(process.execPath, [require.resolve('expo/bin/cli'), 'export', '--platform', 'web', '--output-dir', OUTPUT],
+    // A previous verification build can leave its disabled auth manifest in Metro's transform cache.
+    const result = spawnSync(process.execPath, [require.resolve('expo/bin/cli'), 'export', '--platform', 'web', '--clear', '--output-dir', OUTPUT],
       { cwd: appRoot, stdio: 'inherit', shell: false, env: environment });
     if (result.error || result.status !== 0) throw new Error('Static web export failed.');
     const index = fs.readFileSync(path.join(output, 'index.html'), 'utf8');
     if (!index.includes('<html') || !index.includes('<script')) throw new Error('Static web export is incomplete.');
+    const webScripts = path.join(output, '_expo', 'static', 'js', 'web');
+    const hasManifest = fs.readdirSync(webScripts).some(name => name.endsWith('.js') &&
+      includesStagingManifest(fs.readFileSync(path.join(webScripts, name), 'utf8'), config));
+    if (!hasManifest) throw new Error('Static web export did not embed the approved staging settings.');
     const settings = publicHostSettings(config, index), artifacts = path.join(appRoot, '.verification/web-staging-host');
     fs.mkdirSync(artifacts, { recursive: true });
     fs.writeFileSync(path.join(artifacts, 'staging-settings.json'), `${JSON.stringify(settings, null, 2)}\n`);
@@ -50,4 +58,4 @@ if (require.main === module) {
       ? error.message : 'The static web export could not be prepared.'); process.exitCode = 1;
   }
 }
-module.exports = { exportEnvironment, configuration, OUTPUT };
+module.exports = { exportEnvironment, configuration, includesStagingManifest, OUTPUT };

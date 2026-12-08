@@ -133,6 +133,23 @@ describe('real-v2 strict contracts with synthetic HTTP, no paid or hosted reques
     await expect(findRealOperation(f.scope, 'conversation', ids.key)).resolves.toMatchObject({ operation_id: ids.memory });
     expect(f.request.mock.calls[0][0]).toBe(`${f.scope.baseUrl}/api/v2/operations/by-key/conversation/${ids.key}`);
   });
+  it('recovers a completed voice turn only for the exact saved transcript, with an owned GET', async () => {
+    const saved = { user_message: realMessage(), message: realMessage('assistant'), memories: [], mode: 'real' };
+    const f = fixture({ operation_id: ids.memory, project_id: ids.project, session_id: ids.session, kind: 'conversation', status: 'completed',
+      created_at: realDate, updated_at: realDate, error_code: null, result: saved });
+    await expect(getRealOperation(f.scope, ids.memory, { sourceTranscriptId: ids.transcript })).resolves.toMatchObject({ recordedTurn: saved, result: null });
+    expect(f.request.mock.calls[0][1]?.method).toBe('GET');
+    await expect(getRealOperation(f.scope, ids.memory, { sourceTranscriptId: ids.key })).rejects.toMatchObject({ kind: 'invalid-response' });
+  });
+  it('decodes an owned completed transcript for a recording with a lost upload response', async () => {
+    const saved = realTranscript();
+    const receipt = { operation_id: ids.memory, project_id: ids.project, session_id: ids.session, kind: 'transcription', status: 'completed',
+      created_at: realDate, updated_at: realDate, error_code: null, result: saved };
+    const f = fixture(receipt);
+    await expect(findRealOperation(f.scope, 'transcription', ids.key, { recording: true })).resolves.toMatchObject({ savedTranscript: saved, result: null });
+    f.request.mockResolvedValueOnce(response({ ...receipt, result: { ...saved, session_id: ids.key } }));
+    await expect(findRealOperation(f.scope, 'transcription', ids.key, { recording: true })).rejects.toMatchObject({ kind: 'invalid-response' });
+  });
   it('recovers only the verified draft of a completed project-level generation', async () => {
     const saved = realDraft();
     const receipt = { operation_id: ids.key, project_id: ids.project, session_id: null, kind: 'generation', status: 'completed',

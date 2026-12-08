@@ -2,11 +2,37 @@
 import { randomUUID } from 'expo-crypto';
 import { readWebStaging } from '../web-staging';
 import type { AudioRecording } from '../api/audio-transcripts';
-import type { RecordingDriver, RecordingFailureStage } from './native-recorder';
-import { clearBrowserRecordings, discardBrowserRecording, saveBrowserRecording } from './browser-recordings';
-export type { RecordingDriver, RecordingStatus, RecordingFailureStage, RecorderDependencies } from './native-recorder';
+import type { RecorderDependencies, RecordingDriver, RecordingFailureStage, RecordingSleepScope } from './native-recorder';
+import { clearBrowserRecordings, discardBrowserRecording, getBrowserRecordingBlob, saveBrowserRecording } from './browser-recordings';
+export type { RecordingDriver, RecordingStatus, RecordingFailureStage, RecorderDependencies, RecordingSleepScope } from './native-recorder';
 export const MAX_RECORDING_MS = 60_000;
 const MAX_BYTES = 25_000_000;
+const SLEEP_BUFFER_MS = 10 * 60_000;
+const FINISH_SLEEP_MS = 1500;
+type Clip = { blob: Blob; durationMs: number };
+type SleepingRecording = { key: string; expiry: number; result: Promise<Clip | null>; clear(): void };
+// A single bounded snapshot, only in this tab's memory. Nothing survives a
+// tab close, reload, account change or OS eviction, and nothing is uploaded here.
+let sleepingRecording: SleepingRecording | undefined;
+export function clearSleepingBrowserRecording() { sleepingRecording?.clear(); }
+export function hasSleepingBrowserRecording(scope: string) {
+  return !!sleepingRecording && sleepingRecording.key === scope && sleepingRecording.expiry > Date.now();
+}
+function beginSleepingRecording(key: string) {
+  clearSleepingBrowserRecording();
+  let settle!: (value: Clip | null) => void;
+  const result = new Promise<Clip | null>(resolve => { settle = resolve; });
+  const clear = () => {
+    settle(null); clearTimeout(expiration);
+    window.removeEventListener('pagehide', clear);
+    if (sleepingRecording === entry) sleepingRecording = undefined;
+  };
+  const entry = { key, expiry: Date.now() + SLEEP_BUFFER_MS, result, clear };
+  const expiration = setTimeout(clear, SLEEP_BUFFER_MS);
+  window.addEventListener('pagehide', clear);
+  sleepingRecording = entry;
+  return settle;
+}
 export class RecordingFailure extends Error {
   constructor(readonly stage: RecordingFailureStage, operation: 'start' | 'stop' = 'start') {
     super(operation === 'stop' ? 'Recording could not be prepared.' : 'Microphone recording is unavailable.');
@@ -20,12 +46,15 @@ export function createRecordingId(): string {
 }
 let captureOwner: object | null = null;
 
-export function createNativeRecorder(): RecordingDriver {
+export function createNativeRecorder(_injected?: RecorderDependencies, sleep?: RecordingSleepScope): RecordingDriver {
   const owner = {};
   let disposed = false, permission = false, interrupted = false, started = 0, duration = 0;
   let stream: MediaStream | null = null, recorder: MediaRecorder | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let chunks: Blob[] = [], total = 0, pending: Promise<AudioRecording> | null = null;
+  let prepared: AudioRecording | null = null;
+  let transfer: ((value: Clip | null) => void) | null = null;
+  let sleepTimer: ReturnType<typeof setTimeout> | null = null;
   let requesting: Promise<boolean> | null = null;
   let resolve: ((value: AudioRecording) => void) | null = null, reject: ((error: Error) => void) | null = null;
   const foreground = () => readWebStaging() !== null && typeof document !== 'undefined' && document.visibilityState !== 'hidden';
@@ -36,7 +65,10 @@ export function createNativeRecorder(): RecordingDriver {
     if (captureOwner === owner) captureOwner = null;
   };
   const fail = () => {
+    duration = currentDuration(); started = 0;
     interrupted = true; chunks = []; total = 0;
+    transfer?.(null); transfer = null;
+    if (sleepTimer) clearTimeout(sleepTimer); sleepTimer = null;
     reject?.(new RecordingFailure('interrupted', 'stop')); resolve = reject = null;
     const previous = recorder; recorder = null;
     if (previous) { previous.onstop = null; previous.ondataavailable = null; previous.onerror = null; }
@@ -47,15 +79,43 @@ export function createNativeRecorder(): RecordingDriver {
   const finish = () => {
     duration = currentDuration(); started = 0;
     try {
-      if (disposed || interrupted || !foreground() || total < 1 || total > MAX_BYTES) throw new RecordingFailure('finalization', 'stop');
+      if (interrupted || total < 1 || total > MAX_BYTES) throw new RecordingFailure('finalization', 'stop');
       const type = recorder?.mimeType.split(';')[0] || chunks[0]?.type.split(';')[0];
-      const saved = saveBrowserRecording(new Blob(chunks, { type }), owner, duration);
-      resolve?.(saved);
-    } catch { reject?.(new RecordingFailure('finalization', 'stop')); }
-    finally { chunks = []; total = 0; resolve = reject = null; release(); }
+      const blob = new Blob(chunks, { type });
+      if (transfer) {
+        transfer({ blob, durationMs: duration });
+        reject?.(new RecordingFailure('interrupted', 'stop'));
+      } else {
+        if (disposed || !foreground()) throw new RecordingFailure('finalization', 'stop');
+        prepared = saveBrowserRecording(blob, owner, duration);
+        resolve?.(prepared);
+      }
+    } catch { transfer?.(null); reject?.(new RecordingFailure('finalization', 'stop')); }
+    finally {
+      transfer = null;
+      if (sleepTimer) clearTimeout(sleepTimer); sleepTimer = null;
+      chunks = []; total = 0; resolve = reject = null; release();
+    }
   };
-  const background = () => { if (!foreground()) { fail(); clearBrowserRecordings(owner); } };
-  const pageHide = () => { fail(); clearBrowserRecordings(owner); };
+  const background = () => {
+    if (foreground() || transfer) return;
+    if (sleep?.canRetain() && (started || prepared) && typeof window !== 'undefined') {
+      const settle = beginSleepingRecording(sleep.key);
+      if (prepared) {
+        try { settle({ blob: getBrowserRecordingBlob(prepared), durationMs: prepared.durationMs }); }
+        catch { settle(null); }
+      } else if (recorder) {
+        transfer = settle;
+        sleepTimer = setTimeout(fail, FINISH_SLEEP_MS);
+        try { if (recorder.state !== 'inactive') recorder.stop(); }
+        catch { fail(); }
+        release();
+        return;
+      } else settle(null);
+    }
+    fail(); prepared = null; clearBrowserRecordings(owner);
+  };
+  const pageHide = () => { fail(); prepared = null; clearBrowserRecordings(owner); };
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', background);
   if (typeof window !== 'undefined') window.addEventListener('pagehide', pageHide);
   return {
@@ -70,7 +130,7 @@ export function createNativeRecorder(): RecordingDriver {
           const granted = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 }, video: false });
           if (disposed || !foreground() || captureOwner !== owner) { for (const track of granted.getTracks()) track.stop(); release(); return false; }
           stream = granted; permission = true;
-          for (const track of stream.getTracks()) track.onended = fail;
+          for (const track of stream.getTracks()) track.onended = () => { if (foreground()) fail(); else background(); };
           return true;
         } catch { release(); return false; }
         finally { requesting = null; }
@@ -81,14 +141,14 @@ export function createNativeRecorder(): RecordingDriver {
       if (disposed || !foreground() || !permission || !stream || captureOwner !== owner || recorder?.state === 'recording') throw new RecordingFailure('startup');
       const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(value => MediaRecorder.isTypeSupported(value));
       if (!type) { release(); throw new RecordingFailure('creation'); }
-      interrupted = false; duration = 0; started = 0; chunks = []; total = 0;
+      interrupted = false; duration = 0; started = 0; chunks = []; total = 0; prepared = null;
       try {
         const instance = new MediaRecorder(stream, { mimeType: type, audioBitsPerSecond: 64_000 });
         recorder = instance;
         pending = new Promise<AudioRecording>((ok, no) => { resolve = ok; reject = no; });
         void pending.catch(() => {});
         recorder.ondataavailable = event => {
-          if (recorder !== instance || disposed || interrupted || !event.data.size) return;
+          if (recorder !== instance || (disposed && !transfer) || interrupted || !event.data.size) return;
           total += event.data.size;
           if (total > MAX_BYTES) fail(); else chunks.push(event.data);
         };
@@ -106,13 +166,33 @@ export function createNativeRecorder(): RecordingDriver {
     getStatus() {
       return { durationMs: currentDuration(), isRecording: recorder?.state === 'recording', interrupted };
     },
-    async discard(recording) { discardBrowserRecording(recording, owner); },
+    async discard(recording) {
+      if (prepared?.uri === recording.uri) prepared = null;
+      discardBrowserRecording(recording, owner);
+    },
+    async recoverAfterSleep() {
+      if (!sleep || disposed || !foreground() || !hasSleepingBrowserRecording(sleep.key)) return null;
+      const entry = sleepingRecording!;
+      const clip = await entry.result;
+      if (disposed || !foreground() || sleepingRecording !== entry || !hasSleepingBrowserRecording(sleep.key)) return null;
+      entry.clear();
+      if (!clip) return { recording: null };
+      try {
+        prepared = saveBrowserRecording(clip.blob, owner, clip.durationMs);
+        return { recording: prepared };
+      } catch { return { recording: null }; }
+    },
     async dispose() {
       if (disposed) return;
-      disposed = true; fail(); clearBrowserRecordings(owner);
+      // AppState can unmount the workspace before this driver's visibility
+      // listener runs. Finish the same local clip in either event order.
+      background(); disposed = true;
+      if (!transfer) fail();
+      prepared = null; clearBrowserRecordings(owner);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', background);
       if (typeof window !== 'undefined') window.removeEventListener('pagehide', pageHide);
-      recorder = null; pending = null;
+      if (!transfer) recorder = null;
+      pending = null;
     },
   };
 }

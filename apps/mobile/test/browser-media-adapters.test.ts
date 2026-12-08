@@ -2,7 +2,7 @@ import { Blob as NodeBlob } from 'node:buffer';
 import Constants from 'expo-constants';
 import { saveBrowserRecording, getBrowserRecordingBlob, discardBrowserRecording, clearBrowserRecordings } from '../src/audio/browser-recordings';
 import { createRecordingUpload } from '../src/audio/recording-upload.web';
-import { createNativeRecorder, MAX_RECORDING_MS } from '../src/audio/native-recorder.web';
+import { clearSleepingBrowserRecording, createNativeRecorder, hasSleepingBrowserRecording, MAX_RECORDING_MS } from '../src/audio/native-recorder.web';
 import { createLiveTalk } from '../src/real-ai/live-talk.web';
 import { createRealPlayback } from '../src/real-ai/native-playback.web';
 import { createSecureSessionStorage, MOBILE_AUTH_STORAGE_KEY } from '../src/auth/secure-storage.web';
@@ -41,7 +41,7 @@ beforeAll(() => {
   Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL });
 });
 beforeEach(() => { documentFake.visibilityState = 'visible'; FakeRecorder.instances = []; getUserMedia.mockResolvedValue(stream); jest.mocked(readWebStaging).mockReturnValue({ webOrigin: 'https://memy-web.example.test', apiOrigin: 'https://memy-api.example.test' }); });
-afterEach(() => { jest.useRealTimers(); });
+afterEach(() => { clearSleepingBrowserRecording(); jest.useRealTimers(); });
 afterAll(() => { for (const [key, descriptor] of originals) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); } });
 it('keeps browser login only in RAM, rejects foreign keys and clears retired storage', async () => {
   const storage = createSecureSessionStorage(); await storage.setItem(MOBILE_AUTH_STORAGE_KEY, 'synthetic-session');
@@ -89,18 +89,69 @@ it('interrupts background capture without producing a false saved recording or a
   const stops = track.stop.mock.calls.length; staleStop?.(); expect(track.stop.mock.calls.length).toBe(stops);
   await recorder.dispose(); expect(globalThis.fetch).not.toHaveBeenCalled();
 });
+it('keeps a finishing sleep-interrupted clip only for the same verified capture scope', async () => {
+  const scope = { key: 'owner:story:sv:session', canRetain: () => true };
+  const previous = createNativeRecorder(undefined, scope);
+  await previous.requestPermission(); await previous.start();
+  const native = FakeRecorder.instances[0];
+  // Safari can deliver its final data and stop events after the route unmounts.
+  native.stop = () => { native.state = 'inactive'; };
+  native.ondataavailable?.({ data: new Blob(['first'], { type: 'audio/webm' }) });
+  documentFake.visibilityState = 'hidden';
+  await previous.dispose();
+  expect(track.stop).toHaveBeenCalled();
+  native.ondataavailable?.({ data: new Blob([' last'], { type: 'audio/webm' }) });
+  native.onstop?.();
+  expect(hasSleepingBrowserRecording(scope.key)).toBe(true);
+  documentFake.visibilityState = 'visible';
+  const wrong = createNativeRecorder(undefined, { ...scope, key: 'another-owner:story:sv:session' });
+  expect(await wrong.recoverAfterSleep?.()).toBeNull(); await wrong.dispose();
+  const resumed = createNativeRecorder(undefined, scope);
+  const recovered = await resumed.recoverAfterSleep?.();
+  expect(recovered?.recording).toBeTruthy();
+  expect(await getBrowserRecordingBlob(recovered!.recording!).text()).toBe('first last');
+  expect(await resumed.recoverAfterSleep?.()).toBeNull();
+  await resumed.discard(recovered!.recording!); await resumed.dispose();
+  expect(() => getBrowserRecordingBlob(recovered!.recording!)).toThrow();
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+it.each(['already dispatched', 'page departed'] as const)('cannot revive local audio when the recording was %s', async reason => {
+  const scope = { key: 'owner:story:en:session', canRetain: () => reason !== 'already dispatched' };
+  const recorder = createNativeRecorder(undefined, scope);
+  await recorder.requestPermission(); await recorder.start();
+  FakeRecorder.instances[0].ondataavailable?.({ data: new Blob(['synthetic clip'], { type: 'audio/webm' }) });
+  documentFake.visibilityState = 'hidden';
+  for (const listener of documentListeners.get('visibilitychange') ?? []) listener();
+  if (reason === 'page departed') for (const listener of windowListeners.get('pagehide') ?? []) listener();
+  await recorder.dispose();
+  documentFake.visibilityState = 'visible';
+  const next = createNativeRecorder(undefined, scope);
+  expect(await next.recoverAfterSleep?.()).toBeNull(); await next.dispose();
+});
+it('reports a sleep-interrupted clip as lost when Safari has provided no data', async () => {
+  const scope = { key: 'owner:story:en:session', canRetain: () => true };
+  const recorder = createNativeRecorder(undefined, scope);
+  await recorder.requestPermission(); await recorder.start();
+  documentFake.visibilityState = 'hidden'; await recorder.dispose();
+  documentFake.visibilityState = 'visible';
+  const next = createNativeRecorder(undefined, scope);
+  expect(await next.recoverAfterSleep?.()).toEqual({ recording: null }); await next.dispose();
+});
 it('cancels a permission grant that arrives after disposal and stops its tracks', async () => {
   let resolve!: (value: typeof stream) => void; getUserMedia.mockImplementationOnce(() => new Promise(yes => { resolve = yes; }));
   const recorder = createNativeRecorder(), permission = recorder.requestPermission(); await recorder.dispose(); resolve(stream);
   expect(await permission).toBe(false); expect(track.stop).toHaveBeenCalled();
 });
-it('starts scheduled PCM in order and stops immediately when the page is hidden', async () => {
+it.each(['hidden page', 'suspended playback'] as const)('starts PCM in order and releases it on %s', async reason => {
   jest.useFakeTimers();
   const sources: { onended: (() => void) | null; start: jest.Mock; stop: jest.Mock; connect: jest.Mock; disconnect: jest.Mock }[] = [];
+  const outputListeners = new Set<Listener>();
   const browserAudio = {
     currentTime: 3, destination: {}, state: 'suspended', baseLatency: 0,
     resume: jest.fn(async () => { browserAudio.state = 'running'; }),
     close: jest.fn(async () => { browserAudio.state = 'closed'; }),
+    addEventListener: (_name: string, listener: Listener) => outputListeners.add(listener),
+    removeEventListener: (_name: string, listener: Listener) => outputListeners.delete(listener),
     createBuffer: (_channels: number, length: number, sampleRate: number) => {
       const samples = new Float32Array(length);
       return { duration: length / sampleRate, getChannelData: () => samples };
@@ -112,23 +163,34 @@ it('starts scheduled PCM in order and stops immediately when the page is hidden'
     },
   };
   Object.defineProperty(windowFake, 'AudioContext', { configurable: true, value: class { constructor() { return browserAudio; } } });
-  const player = createRealPlayback(), started = jest.fn(), finished = jest.fn();
+  const player = createRealPlayback(), started = jest.fn(), finished = jest.fn(), interrupted = jest.fn();
   try {
     expect(player.openStream?.(started, finished)).toBeUndefined();
     player.prepareStream?.();
-    const lease = player.openStream?.(started, finished);
+    const lease = player.openStream?.(started, finished, interrupted);
     const audio = new Uint8Array(12000).fill(4);
     expect(lease?.push(audio)).toBe(true);
     expect(lease?.push(audio)).toBe(true);
     expect(sources[0].start).toHaveBeenCalledWith(3.05);
     expect(sources[1].start.mock.calls[0][0]).toBeCloseTo(3.30);
-    jest.advanceTimersByTime(100);
-    expect(started).toHaveBeenCalledTimes(1);
-    expect(lease?.finish()).toBe(true);
-    documentFake.visibilityState = 'hidden';
-    for (const listener of documentListeners.get('visibilitychange') ?? []) listener();
+    if (reason === 'hidden page') {
+      jest.advanceTimersByTime(100);
+      expect(started).toHaveBeenCalledTimes(1);
+      expect(lease?.finish()).toBe(true);
+      documentFake.visibilityState = 'hidden';
+      for (const listener of documentListeners.get('visibilitychange') ?? []) listener();
+      expect(interrupted).not.toHaveBeenCalled();
+    } else {
+      browserAudio.state = 'interrupted';
+      for (const listener of outputListeners) listener();
+      jest.advanceTimersByTime(100);
+      expect(started).not.toHaveBeenCalled();
+      expect(interrupted).toHaveBeenCalledTimes(1);
+      expect(lease?.finish()).toBe(false);
+    }
     expect(sources.every(source => source.stop.mock.calls.length === 1)).toBe(true);
     expect(finished).toHaveBeenCalledTimes(1);
+    expect(outputListeners.size).toBe(0);
     expect(lease?.push(audio)).toBe(false);
   } finally {
     await player.dispose();

@@ -97,7 +97,7 @@ export function createRealPlayback(): RealPlayback {
         if (context && context.state !== 'running') void context.resume().catch(() => {});
       } catch { /* Use the verified WAV fallback if Web Audio is unavailable. */ }
     },
-    openStream(onFirstSound, onFinish) {
+    openStream(onFirstSound, onFinish, onError) {
       const engine = context;
       if (closed || streaming || !foreground() || !engine || engine.state !== 'running' ||
         (audioOwner && audioOwner !== owner)) return;
@@ -106,11 +106,13 @@ export function createRealPlayback(): RealPlayback {
       audioOwner = owner;
       restoreSession = enterPlaybackAudioSession();
       const nodes = new Map<AudioBufferSourceNode, AudioBuffer>();
-      let nextAt = 0, ended = false, heardSample = false;
+      let nextAt = 0, ended = false, heardSample = false, failed = false;
       let firstSoundTimer: ReturnType<typeof setTimeout> | undefined;
-      function close() {
+      function close(interrupted = false) {
         if (streaming !== stream) return;
+        failed = interrupted;
         clearTimeout(firstSoundTimer);
+        engine?.removeEventListener?.('statechange', checkOutput);
         for (const [source, buffer] of nodes) {
           source.onended = null;
           try { source.stop(); } catch { /* Already ended. */ }
@@ -121,11 +123,15 @@ export function createRealPlayback(): RealPlayback {
         streaming = null;
         clearSource();
         onFinish();
+        if (interrupted && foreground()) onError?.();
+      }
+      function checkOutput() {
+        if (engine?.state !== 'running') close(true);
       }
       const stream: StreamingPlayback = {
         push(pcm) {
-          if (ended || streaming !== stream || !foreground() || engine.state !== 'running' ||
-              !pcm.length || pcm.length % 2 || pcm.length > SPEECH_CHUNK_BYTES) return false;
+          if (ended || streaming !== stream || !foreground() || !pcm.length || pcm.length % 2 || pcm.length > SPEECH_CHUNK_BYTES) return false;
+          if (engine.state !== 'running') { close(true); return false; }
           try {
             const buffer = engine.createBuffer(1, pcm.length / 2, SPEECH_SAMPLE_RATE);
             const samples = buffer.getChannelData(0);
@@ -160,18 +166,20 @@ export function createRealPlayback(): RealPlayback {
             }
             return true;
           } catch {
-            close();
+            close(true);
             return false;
           }
         },
         finish() {
           ended = true;
+          if (engine.state !== 'running') close(true);
           if (!nodes.size) close();
-          return heardSample;
+          return heardSample && !failed;
         },
-        cancel: close,
+        cancel: () => close(),
       };
       streaming = stream;
+      engine.addEventListener?.('statechange', checkOutput);
       return stream;
     },
     async play(bytes, onFinish, onError) {

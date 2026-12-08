@@ -15,7 +15,7 @@ const { MOBILE_AUTH_STORAGE_KEY: nativeStorageKey } =
   jest.requireActual<typeof import('../src/auth/secure-storage')>('../src/auth/secure-storage.ts');
 const { readWebStagingConfig, WEB_PILOT_SUPABASE_URL: buildSupabaseUrl } = load('../scripts/web-staging-config.cjs');
 const { DEVELOPMENT_SUPABASE_URL: nativeBuildSupabaseUrl } = load('../scripts/auth-config.cjs');
-const { exportEnvironment } = load('../scripts/export-web-staging.cjs');
+const { exportEnvironment, includesStagingManifest } = load('../scripts/export-web-staging.cjs');
 const { publicHostSettings, renderStaticBlueprint } = load('../../../web-preview/staging.cjs');
 const config = { webOrigin: 'https://memy-web.example.test', apiOrigin: 'https://memy-api.example.test',
   supabaseUrl: 'https://mrfzmlckmvgxweiiugmr.supabase.co', publishableKey: 'sb_publishable_synthetic_value_1234567890' };
@@ -87,6 +87,14 @@ it('strips backend/provider/process configuration and rejects inherited Expo pub
   expect(env).toMatchObject({ PATH: '/synthetic', EXPO_NO_DOTENV: '1', EXPO_NO_CLIENT_ENV_VARS: '1', MEMY_MOBILE_AUTH_MODE: 'web-staging' });
   expect(JSON.stringify(env)).not.toContain('never'); expect(env.NODE_OPTIONS).toBeUndefined(); expect(env.MEMY_WEB_ORIGIN).toBeUndefined();
   expect(() => exportEnvironment({ EXPO_PUBLIC_SECRET: 'never' })).toThrow('Remove inherited');
+});
+it('rejects cached verification settings or a different pilot in the exported bundle', () => {
+  const manifest = JSON.stringify({ memyWebStaging: { webOrigin: config.webOrigin, apiOrigin: config.apiOrigin },
+    memyDevelopmentAuth: { enabled: true, supabaseUrl: config.supabaseUrl, publishableKey: config.publishableKey } });
+  expect(includesStagingManifest(manifest, config)).toBe(true);
+  expect(includesStagingManifest('memyDevelopmentAuth:{enabled:false},memyDevelopmentApi:{enabled:false}', config)).toBe(false);
+  expect(includesStagingManifest(manifest.replace(config.webOrigin, 'https://other.example.test'), config)).toBe(false);
+  expect(includesStagingManifest(manifest.replace(config.publishableKey, 'sb_publishable_outdated123456789'), config)).toBe(false);
 });
 it('generates exact host CSP, HTTPS callback rewrites and disabled automatic deployment', () => {
   const settings = publicHostSettings(config, '<html><script>globalThis.synthetic=true</script></html>');

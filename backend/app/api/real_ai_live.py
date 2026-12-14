@@ -22,6 +22,7 @@ from app.services.openai_client import strict_object
 from app.services.pilot_cohort import require_pilot_member
 from app.services.real_ai_resources import RealAIGateway
 from app.services.recording_memories import recording_memories
+from app.services.story_cost_attribution import story_cost_scope
 
 router = APIRouter()
 PROVENANCE = {"mode": "real", "provider": "openai", "model": LIVE_MODEL, "version": 1}
@@ -191,8 +192,10 @@ async def live_talk(socket: WebSocket, session_id: UUID):
                 "type": "input_text" if item["role"] == "user" else "output_text", "text": item["text"][:600],
             }]} for item in recent if item["role"] in ("user", "assistant")]
             await send({"type": "operation", "id": claim["operation_id"]})
-            spoken = await runtime.live_talk_provider.talk(history, microphone(),
-                lambda: send({"type": "ready"}), send, language=language)
+            cost_operation_id = claim["operation_id"]
+            with story_cost_scope(project_id, cost_operation_id):
+                spoken = await runtime.live_talk_provider.talk(history, microphone(),
+                    lambda: send({"type": "ready"}), send, language=language)
             if not submitted:
                 raise APIError(422, "LIVE_TALK_NOT_SUBMITTED", "The recording ended before Done speaking.")
             if not spoken.transcript:
@@ -203,8 +206,9 @@ async def live_talk(socket: WebSocket, session_id: UUID):
             claim = None
             turn, memory_complete = None, False
             if spoken.reply and spoken.pcm:
-                turn, memory_complete = await _save_spoken(runtime, gateway, project_id, session_id, key,
-                                                          transcript, spoken, extractor)
+                with story_cost_scope(project_id, cost_operation_id):
+                    turn, memory_complete = await _save_spoken(runtime, gateway, project_id, session_id, key,
+                                                              transcript, spoken, extractor)
             await send({"type": "saved", "transcript": transcript, "turn": turn, "memories_checked": memory_complete})
         except WebSocketDisconnect:
             connected = False

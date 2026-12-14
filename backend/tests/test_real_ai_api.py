@@ -307,7 +307,7 @@ def test_draft_generation_requires_reviewed_memories_before_any_cost(harness):
     assert gateway.claim_count==provider.calls==0
 
 
-def test_all_twenty_one_private_v2_routes_require_authentication():
+def test_all_thirty_three_private_v2_routes_require_authentication():
     app=create_app(Settings(_env_file=None))
     protected=[]
     for path,item in app.openapi()["paths"].items():
@@ -315,11 +315,11 @@ def test_all_twenty_one_private_v2_routes_require_authentication():
             if path.startswith("/api/v2/") and path!="/api/v2/capabilities":
                 assert operation["security"]==[{"SupabaseBearer":[]}]
                 protected.append((method,path))
-    assert len(protected)==21
+    assert len(protected)==33
     with TestClient(app) as client:
         for method,path in protected:
-            path=path.replace("{kind}","conversation")
-            for name in ("operation_id","session_id","memory_id","project_id","draft_id","message_id","speech_id","export_id","action_key"):
+            path=path.replace("{kind}","photo_upload" if '/actions/' in path else "conversation")
+            for name in ("operation_id","session_id","memory_id","project_id","draft_id","message_id","speech_id","export_id","action_key","photo_id","key"):
                 path=path.replace("{"+name+"}",str(PROJECT))
             response=client.request(method,path)
             assert response.status_code==401,(method,path,response.text)

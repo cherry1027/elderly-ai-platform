@@ -281,6 +281,28 @@ test('real AI local persistence trust boundary and source lifecycle',async t=>{
       await assert.rejects(()=>db.exec("UPDATE public.real_story_exports SET content='Changed'"),errorCode('55000'));
     });
 
+    await t.test('a 40,000-character chapter and its PDF snapshot survive later edits',async()=>{
+      const content='Å🙂'.repeat(19_999)+'Ö!';
+      const reloaded=(await user(db,A,()=>db.query('SELECT revision FROM public.real_story_drafts WHERE draft_id=$1',[draft.draft_id]))).rows[0];
+      const originalRevision=reloaded.revision;
+      await assert.rejects(()=>edit(db,draft.draft_id,originalRevision,content+' '),errorCode('22023'));
+      await assert.rejects(()=>edit(db,draft.draft_id,originalRevision,content,B),errorCode('P0002'));
+      const revised=await edit(db,draft.draft_id,originalRevision,content);
+      assert.equal(revised.content,content);
+      assert.equal(revised.original_content,draft.original_content);
+      assert.deepEqual(await edit(db,draft.draft_id,originalRevision,content),revised);
+      const args=[draft.draft_id,revised.revision,'English fixture',false,true,10,2000,'memy-english-fixture.pdf','memy_real_pdf_v1'];
+      const types=['uuid','integer','text','boolean','boolean','integer','integer','text','text'];
+      const metadata=await user(db,A,()=>rpc(db,'record_real_story_export',args,types));
+      await edit(db,draft.draft_id,revised.revision,'A shorter later revision.');
+      const saved=await user(db,A,()=>rpc(db,'get_real_story_export',[metadata.export_id],['uuid']));
+      assert.equal(saved.content,content);
+      assert.equal(saved.export.content_sha256,createHash('sha256').update(content).digest('hex'));
+      const history=await user(db,A,()=>db.query('SELECT previous_content FROM public.real_story_edits WHERE draft_id=$1 AND revision=$2',[draft.draft_id,revised.revision+1]));
+      assert.equal(history.rows[0].previous_content,content);
+      await assert.rejects(()=>user(db,B,()=>rpc(db,'get_real_story_export',[metadata.export_id],['uuid'])),errorCode('P0002'));
+    });
+
     await t.test('conflicting memory decisions cannot leave two confirmed alternatives or re-open an obsolete claim',async()=>{
       const source=await transcript(db,'I lived in Uppsala.');
       const old=conversation.memories[0],next=await turn(db,source,[{fact_type:'location',value:'Uppsala',evidence:'Uppsala',

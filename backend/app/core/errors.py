@@ -16,6 +16,17 @@ class APIError(Exception):
 # Stable recovery advice supplements existing {error:{code,message}} bodies.
 # A closed allowance has no automatic retry time. Never turn it into a 60s wait.
 ERROR_RECOVERY = {
+    "BOOK_COMPOSITION_UNCERTAIN": ("check-saved", "The story may already be saved. Check the saved result before trying again."),
+    "BOOK_COMPOSITION_IN_PROGRESS": ("check-saved", "The story is being created. Check the saved result before trying again."),
+    "M2_EXPORT_UNCERTAIN": ("check-saved", "The photo export may already be saved. Check saved photo exports before trying again."),
+    "M2_EXPORT_PHOTO_TIMEOUT": ("wait", "Loading the selected photos timed out. Please try again later."),
+    "M2_MEDIA_DISABLED": ("contact-operator", "Photos and selected passages are not enabled. Your saved work is still available."),
+    "M2_NOT_CONFIGURED": ("contact-operator", "These new features need operator setup. Your saved work is still available."),
+    "PHOTO_STORAGE_NOT_CONFIGURED": ("contact-operator", "Private photo storage needs operator setup. Your saved work is still available."),
+    "M2_ACTION_UNCERTAIN": ("check-saved", "This photo or passage may already be saved. Check the saved result before trying again."),
+    "M2_ACTION_IN_PROGRESS": ("check-saved", "This action is still being checked. Open its saved result before trying again."),
+    "M2_ACTION_FAILED": ("check-saved", "This earlier attempt did not complete. Check its saved result before starting a new action."),
+    "PHOTO_BUSY": ("wait", "Photo processing is busy. Please wait before trying again."),
     "AI_USAGE_LIMIT": ("contact-operator", "The current AI testing allowance is used up. Your saved work is still available."),
     "AI_GLOBAL_BUDGET_EXHAUSTED": ("contact-operator", "The shared AI testing allowance is used up. Your saved work is still available."),
     "AI_USER_BUDGET_EXHAUSTED": ("contact-operator", "Your AI testing allowance is used up. Your saved work is still available."),
@@ -59,6 +70,8 @@ async def api_error_handler(request: Request, exc: APIError) -> JSONResponse:
     if exc.code in {"AI_RATE_LIMIT", "RATE_LIMITED", "AI_BUSY", "AUDIO_BUSY"}:
         headers["Retry-After"] = "60"
     elif exc.code == "API_BUSY":
+        headers["Retry-After"] = "1"
+    elif exc.code == "PHOTO_BUSY":
         headers["Retry-After"] = "1"
     return JSONResponse(
         status_code=exc.status_code,

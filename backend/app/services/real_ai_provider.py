@@ -29,6 +29,7 @@ from pydantic import SecretStr, ValidationError
 
 from app.core.errors import APIError
 from app.services.audio_upload import Recording
+from app.services.book_composer import compose_book
 from app.services.conversation_provider import MAX_SOURCE_TEXT_LENGTH, ProviderResult
 from app.services.interview_turn import plan_interview_turn, suggest_explicit_memory
 from app.services.minna_voice import CEDAR_VOICE, MINNA_DELIVERY
@@ -366,6 +367,7 @@ class RealAIProvider:
         if not isinstance(verifier_model, str) or MODEL_NAME.fullmatch(verifier_model) is None:
             raise APIError(503, "AI_NOT_CONFIGURED", "The AI provider is not configured.")
         self._client = client
+        self._book_verifier = verifier_client
         self._writer = OpenAIStoryWriter(_RealStoryClient(client), _RealStoryClient(verifier_client))
         self._speech = speech
         self.transcription_model = transcription_model
@@ -633,6 +635,10 @@ class RealAIProvider:
             governor.check_request_group([(self.text_model, MAX_JSON_BYTES, 4_096),
                                            (self.verifier_model, MAX_JSON_BYTES, 4_096)])
         return await self._writer.write(language, style, sources, rejected_details=rejected_details)
+
+    async def compose_book(self, language, chapters):
+        return await compose_book(language, chapters, client=self._client,
+                                  verifier_client=self._book_verifier)
 
     async def synthesize(self, text: str, language: str, *, voice: str | None = None,
                          minna_delivery: bool = False,

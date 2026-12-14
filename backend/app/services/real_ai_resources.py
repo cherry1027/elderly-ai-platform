@@ -112,7 +112,7 @@ class RealAIGateway(AudioGateway):
                         raise invalid_token()
                     if code == "P0002":
                         raise APIError(404, "RESOURCE_NOT_FOUND", "The requested resource was not found.")
-                    if code in {"40001", "23505", "55000"} or response.status_code == 409:
+                    if code in {"40001", "23505", "55000", "PT409"} or response.status_code == 409:
                         raise APIError(409, "REAL_AI_CONFLICT", "The saved state changed. Reload before continuing.")
                     if code in {"22023", "22001"}:
                         raise APIError(422, "VALIDATION_ERROR", "Request validation failed.")

@@ -131,16 +131,18 @@ class UsageObserver:
         if self._identity is not None and self._identity != (info.st_dev, info.st_ino):
             raise ValueError
 
-    def _open(self, *, create=False):
+    def _open(self, *, create=False, readonly=False):
         self._check_parent()
         if fcntl is None:
             raise ValueError
-        flags = os.O_RDWR | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
+        if readonly and create:
+            raise ValueError
+        flags = (os.O_RDONLY if readonly else os.O_RDWR | os.O_APPEND) | os.O_NOFOLLOW | os.O_NONBLOCK
         if create:
             flags |= os.O_CREAT
         descriptor = os.open(self.path, flags, 0o600)
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            fcntl.flock(descriptor, fcntl.LOCK_SH if readonly else fcntl.LOCK_EX)
             info = os.fstat(descriptor)
             self._check_file(info)
             current = self.path.lstat()
@@ -207,6 +209,18 @@ class UsageObserver:
 
     def __call__(self, operation, model, usage, **metadata):
         self.record(operation, model, usage, **metadata)
+
+    def observations(self):
+        """Read existing evidence only: never create or change a usage log."""
+        descriptor = None
+        try:
+            descriptor, info = self._open(readonly=True)
+            return self._read(descriptor, info.st_size)
+        except (OSError, ValueError, TypeError, KeyError, UnicodeError, OverflowError):
+            raise _unavailable() from None
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
 
     @staticmethod
     def _estimate(row):

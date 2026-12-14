@@ -37,6 +37,7 @@ from app.services.pilot_cohort import require_pilot_member
 from app.services.recording_memories import recording_memories
 from app.services.real_ai_progress import emit_progress, turn_progress
 from app.services.real_ai_streaming import stream_turn_response
+from app.services.story_cost_attribution import story_cost_scope
 
 router = APIRouter(prefix="/api/v2", tags=["Real AI (explicit opt-in)"], responses={
     code: {"content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorResponse"}}}}
@@ -162,7 +163,8 @@ async def _execute(request, gateway, *, project_id, session_id, kind, key, finge
                 await emit_progress({"type": "operation", "operation_id": claim["operation_id"],
                     "project_id": str(project_id), "session_id": str(session_id)})
             async with asyncio.timeout(120):
-                payload = await produce(provider)
+                with story_cost_scope(project_id, claim["operation_id"]):
+                    payload = await produce(provider)
                 if kind == "conversation":
                     await emit_progress({"type": "saving"})
                 save_started = True

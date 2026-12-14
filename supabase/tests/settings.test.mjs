@@ -41,6 +41,7 @@ async function setup({ legacyBroadDefaults }) {
   await db.exec(`
     CREATE ROLE anon NOLOGIN;
     CREATE ROLE authenticated NOLOGIN;
+    CREATE ROLE service_role NOLOGIN;
     CREATE ROLE unprivileged NOLOGIN;
     CREATE SCHEMA auth;
     CREATE SCHEMA storage;

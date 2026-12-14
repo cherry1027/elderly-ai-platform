@@ -214,7 +214,7 @@ def test_blank_draft_is_rejected(content: str) -> None:
     [
         {"title": ""},
         {"title": "x" * 121},
-        {"content": "x" * 20_001},
+        {"content": "x" * 40_001},
         {"language": "de"},
         {"draft_version": 0},
         {"draft_version": True},

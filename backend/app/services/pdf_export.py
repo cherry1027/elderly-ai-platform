@@ -21,10 +21,11 @@ from reportlab.pdfgen import canvas as pdf_canvas
 from reportlab.platypus import HRFlowable, PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
 from app.core.errors import APIError
+from app.core.story_limits import MAX_SAVED_STORY_CHARACTERS
 
 
 MAX_TITLE_LENGTH = 120
-MAX_CONTENT_LENGTH = 20_000
+MAX_CONTENT_LENGTH = MAX_SAVED_STORY_CHARACTERS
 MAX_FILENAME_LENGTH = 100
 MAX_PDF_BYTES = 2_000_000
 MAX_PAGES = 100
@@ -364,6 +365,11 @@ class PdfRenderer:
     def localized_text(self, language, draft_version, draft_revision):
         return _localized_text(language, draft_version, draft_revision)
 
+    def photo_flowables(self, photos, language):
+        if photos:
+            raise _invalid_request()
+        return []
+
     def render(
         self,
         *,
@@ -374,6 +380,7 @@ class PdfRenderer:
         draft_revision: int,
         include_title_page: bool = True,
         include_page_numbers: bool = True,
+        photos: tuple = (),
     ) -> PdfDocument:
         with _RENDER_LOCK:
             _ensure_fonts()
@@ -438,7 +445,7 @@ class PdfRenderer:
                         content=content,
                         localized=localized,
                         include_title_page=include_title_page,
-                    ),
+                    ) + self.photo_flowables(photos, language),
                     onFirstPage=decorate_page,
                     onLaterPages=decorate_page,
                     canvasmaker=make_canvas,

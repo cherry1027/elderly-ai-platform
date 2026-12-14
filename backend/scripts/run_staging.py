@@ -24,6 +24,8 @@ sys.path.insert(0, str(BACKEND))
 
 from scripts.staging_state import (  # noqa: E402
     StateError, create_backup, private_directory, private_file, verify_history,
+    attribution_evidence, ledger_connection, read_private, snapshot_files,
+    BASE_SNAPSHOT_FILES, ATTRIBUTION_SNAPSHOT_FILES,
 )
 
 DEVELOPMENT_SUPABASE = "https://edbkuunyeyxnyenmmqud.supabase.co"
@@ -142,6 +144,18 @@ def staging_configuration():
     if (real_enabled and settings.real_ai_speech_enabled
             and (speech_path is None or not settings.real_ai_speech_encryption_key)):
         raise StateError("DURABLE_SPEECH_KEY_REQUIRED")
+    cost_path, cost_key = settings.real_ai_story_cost_log_path, settings.real_ai_story_cost_key
+    if cost_path is not None or cost_key is not None:
+        if bootstrap or cost_path is None or cost_key is None:
+            raise StateError("ATTRIBUTION_STATE_REQUIRED")
+        cost_path = persistent_path(cost_path, state)
+        if len({p.resolve() for p in (cost_path, ledger, usage_log)}) != 3:
+            raise StateError("ATTRIBUTION_STATE_INVALID")
+        con = ledger_connection(ledger)
+        try:
+            attribution_evidence(read_private(cost_path), cost_key.get_secret_value(), con)
+        finally:
+            con.close()
     updates = {
         "cors_origins": origins, "conversation_mode": "disabled",
         "story_generation_mode": "disabled", "ai_provider_mode": "disabled",
@@ -204,16 +218,17 @@ def prune_backups(directory: Path, keep: int):
     if not 2 <= keep <= 168:
         raise StateError("INVALID_BACKUP_RETENTION")
     managed = []
-    expected = {"ledger.sqlite3", "usage.jsonl", "history.json", "snapshot.json"}
     for child in directory.iterdir():
         if not re.fullmatch(r"\d{8}T\d{12}Z", child.name) or child.is_symlink():
             continue
         private_directory(child)
-        if {p.name for p in child.iterdir()} != expected:
+        actual = {p.name for p in child.iterdir()}
+        if actual not in (BASE_SNAPSHOT_FILES | {"snapshot.json"}, ATTRIBUTION_SNAPSHOT_FILES | {"snapshot.json"}):
             continue
         verify_backup(child)
         managed.append(child)
     for child in sorted(managed)[:-keep]:
+        expected = snapshot_files(child) | {"snapshot.json"}
         for name in expected:
             private_file(child / name)
         for name in expected:
@@ -230,7 +245,11 @@ def backup_once(settings, options):
         private_directory(directory)
     verify_history(settings.ai_usage_ledger_path, options["manifest"])
     label = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    result = create_backup(settings.ai_usage_ledger_path, settings.real_ai_usage_log_path, directory / label)
+    extra = {}
+    if settings.real_ai_story_cost_log_path is not None or settings.real_ai_story_cost_key is not None:
+        extra = {"attribution_log": settings.real_ai_story_cost_log_path,
+                 "attribution_key": settings.real_ai_story_cost_key.get_secret_value() if settings.real_ai_story_cost_key else None}
+    result = create_backup(settings.ai_usage_ledger_path, settings.real_ai_usage_log_path, directory / label, **extra)
     prune_backups(directory, options.get("backup_keep", 24))
     print(json.dumps({"event": "staging_backup", "ok": bool(result["backup_created"])}), flush=True)
 
@@ -246,6 +265,8 @@ def backup_loop(settings, options, stop, interval):
 # Only fixed public error identifiers may enter host logs. Unknown StateError
 # messages, Pydantic input details, APIError bodies and paths remain suppressed.
 SAFE_STARTUP_STATE_CODES = frozenset({
+    "ATTRIBUTION_STATE_INVALID",
+    "ATTRIBUTION_STATE_REQUIRED",
     "BACKUP_HASH_MISMATCH",
     "BOOTSTRAP_CANNOT_ENABLE_AI",
     "CUMULATIVE_BUDGET_POLICY_REQUIRED",

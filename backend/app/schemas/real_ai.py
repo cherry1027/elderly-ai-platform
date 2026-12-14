@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import AwareDatetime, Field, field_validator, model_validator
 
+from app.core.story_limits import MAX_SAVED_STORY_CHARACTERS
 from app.schemas.story_projects import StrictRequest, StrictResponse, LanguageCode
 from app.schemas.conversations import MemoryResponse, ClarificationResponse
 from app.schemas.story_drafts import StoryGenerationContext, StorySourceMemory, StoryEditResponse
@@ -161,8 +162,8 @@ class RealDraft(StrictResponse):
     status: Literal["needs_review", "edited"]
     version: int = Field(ge=1)
     revision: int = Field(ge=1)
-    content: str = Field(min_length=1, max_length=20_000)
-    original_content: str = Field(min_length=1, max_length=20_000)
+    content: str = Field(min_length=1, max_length=MAX_SAVED_STORY_CHARACTERS)
+    original_content: str = Field(min_length=1, max_length=MAX_SAVED_STORY_CHARACTERS)
     source_memories: list[StorySourceMemory] = Field(min_length=1, max_length=200)
     verification: RealVerification
     mode: Literal["real"]
@@ -219,7 +220,7 @@ class RealExportMetadata(StoryExportMetadata):
 
 class RealSavedExport(StrictResponse):
     export: RealExportMetadata
-    content: str = Field(min_length=1, max_length=20_000)
+    content: str = Field(min_length=1, max_length=MAX_SAVED_STORY_CHARACTERS)
 
     @model_validator(mode="after")
     def matching_hash(self):

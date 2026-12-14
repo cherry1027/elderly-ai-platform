@@ -58,6 +58,7 @@ async function setup() {
   await db.exec(`
     CREATE ROLE anon NOLOGIN;
     CREATE ROLE authenticated NOLOGIN;
+    CREATE ROLE service_role NOLOGIN;
     CREATE SCHEMA auth;
     CREATE SCHEMA storage;
     CREATE SCHEMA extensions;
@@ -648,6 +649,31 @@ test("Day 5 grounded drafts are versioned, private and auditable", async (t) => 
       ));
       assert.equal((await db.query("SELECT * FROM story_drafts WHERE id=$1", [state.svDraft.draft_id])).rows.length, 0);
       assert.equal((await db.query("SELECT * FROM story_edit_history WHERE draft_id=$1", [state.svDraft.draft_id])).rows.length, 0);
+    });
+
+    await t.test("long manual drafts remain available in historical PDF exports", async () => {
+      const draft = state.enDraft;
+      const content = 'å🙂'.repeat(19_999) + 'ö!';
+      const edit = (owner, revision, body) => asUser(db, owner, () => rpc(
+        db, 'edit_story_draft', ['uuid', 'integer', 'text'], [draft.draft_id, revision, body],
+      ));
+      await assert.rejects(() => edit(alice, 1, content + '!'), (error) => error.code === '22023');
+      await assert.rejects(() => edit(bob, 1, content), (error) => error.code === 'P0002');
+      const revised = await edit(alice, 1, content);
+      assert.equal(revised.content, content);
+      assert.equal(revised.original_content, draft.original_content);
+      assert.deepEqual(await edit(alice, 1, content), revised);
+      const metadata = await asUser(db, alice, () => rpc(db, 'record_story_export',
+        ['uuid', 'integer', 'text', 'boolean', 'boolean', 'text', 'text', 'integer', 'integer'],
+        [draft.draft_id, revised.revision, 'English memories', false, true, 'memy_pdf_v1', 'memy-long-memories.pdf', 2000, 10],
+      ));
+      await edit(alice, revised.revision, 'A shorter later revision.');
+      const saved = await asUser(db, alice, () => rpc(db, 'get_story_export', ['uuid'], [metadata.export_id]));
+      assert.equal(saved.content, content);
+      const history = await asUser(db, alice, () => rpc(db, 'list_story_edit_history',
+        ['uuid', 'integer', 'integer'], [draft.draft_id, 20, 0],
+      ));
+      assert.equal(history.find((entry) => entry.revision === revised.revision + 1).previous_content, content);
     });
 
     await t.test("rollback-only hosted verification SQL also passes locally", async () => {

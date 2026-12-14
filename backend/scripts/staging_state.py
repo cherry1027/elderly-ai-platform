@@ -26,6 +26,8 @@ _IMMUTABLE_TABLES = (
     "reservations", "budget_policies", "reservation_subjects", "usage_settlements", "usage_overrun_reviews",
     "budget_ceiling_increases",
 )
+BASE_SNAPSHOT_FILES = frozenset({"ledger.sqlite3", "usage.jsonl", "history.json"})
+ATTRIBUTION_SNAPSHOT_FILES = BASE_SNAPSHOT_FILES | {"attribution.jsonl", "attribution-key.txt"}
 
 
 class StateError(ValueError):
@@ -187,7 +189,35 @@ def verify_history(ledger: Path, manifest_path: Path) -> dict:
         con.close()
 
 
-def create_backup(ledger: Path, usage_log: Path, output: Path) -> dict:
+def attribution_evidence(data: bytes, key: str, con: sqlite3.Connection) -> dict:
+    """Bind optional pseudonymous evidence to its key and existing reservations.
+
+    This validates copied state; it never creates/settles a reservation. The
+    optional import is kept out of the legacy stdlib-only backup path.
+    """
+    try:
+        backend = str(Path(__file__).resolve().parents[1])
+        if backend not in sys.path:
+            sys.path.insert(0, backend)
+        from app.services.story_cost_attribution import parse_attribution_bytes
+        if not isinstance(key, str) or re.fullmatch(r"[a-f0-9]{64}", key) is None:
+            raise ValueError
+        rows = parse_attribution_bytes(data)
+        namespace = hashlib.sha256(bytes.fromhex(key)).hexdigest()
+        for row in rows:
+            if row["namespace"] != namespace:
+                raise ValueError
+            saved = con.execute("""SELECT operation,model,ceiling_microusd FROM reservations
+                WHERE reservation_id=?""", (row["reservation_id"],)).fetchone()
+            if saved != (row["operation"], row["model"], row["ceiling_microusd"]):
+                raise ValueError
+        return {"attribution_preserved": True, "attributed_reservations": len(rows)}
+    except Exception:
+        raise StateError("ATTRIBUTION_STATE_INVALID") from None
+
+
+def create_backup(ledger: Path, usage_log: Path, output: Path, *,
+                  attribution_log: Path | None = None, attribution_key: str | None = None) -> dict:
     """SQLite online backup; source never overwritten or initialized.
 
     Quiesce provider calls before a handoff/cutover. A periodic snapshot taken
@@ -195,9 +225,19 @@ def create_backup(ledger: Path, usage_log: Path, output: Path) -> dict:
     observations may lag; restore/cutover still needs explicit reconciliation.
     """
     ledger, usage_log, output = Path(ledger), Path(usage_log), Path(output)
+    if (attribution_log is None) != (attribution_key is None):
+        raise StateError("ATTRIBUTION_STATE_REQUIRED")
+    attribution = None
+    if attribution_log is not None:
+        attribution_log = Path(attribution_log)
+        if len({p.resolve() for p in (ledger, usage_log, attribution_log)}) != 3:
+            raise StateError("ATTRIBUTION_STATE_INVALID")
+        attribution = read_private(attribution_log)
     con = ledger_connection(ledger)
     try:
         usage = read_private(usage_log)
+        if attribution is not None:
+            attribution_evidence(attribution, attribution_key, con)
         private_directory(output.parent)
         private_directory(output, create=True)
         snapshot = output / "ledger.sqlite3"
@@ -210,36 +250,63 @@ def create_backup(ledger: Path, usage_log: Path, output: Path) -> dict:
         snapshot_con = ledger_connection(snapshot)
         try:
             baseline = history_manifest(snapshot_con)
+            extra = attribution_evidence(attribution, attribution_key, snapshot_con) if attribution is not None else {}
         finally:
             snapshot_con.close()
         write_new(output / "usage.jsonl", usage)
         write_new(output / "history.json", _canonical(baseline) + b"\n")
+        names = BASE_SNAPSHOT_FILES
+        if attribution is not None:
+            write_new(output / "attribution.jsonl", attribution)
+            write_new(output / "attribution-key.txt", (attribution_key + "\n").encode("ascii"))
+            names = ATTRIBUTION_SNAPSHOT_FILES
         files = {name: hashlib.sha256(read_private(output / name)).hexdigest()
-                 for name in ("ledger.sqlite3", "usage.jsonl", "history.json")}
-        manifest = {"version": 1, "created_at": datetime.now(timezone.utc).isoformat(), "files": files}
+                 for name in sorted(names)}
+        manifest = {"version": 2 if attribution is not None else 1,
+                    "created_at": datetime.now(timezone.utc).isoformat(), "files": files}
         write_new(output / "snapshot.json", _canonical(manifest) + b"\n")
         parent_fd = os.open(output, os.O_RDONLY)
         try:
             os.fsync(parent_fd)
         finally:
             os.close(parent_fd)
-        return {"backup_created": True, **verify_history(snapshot, output / "history.json")}
+        return {"backup_created": True, **verify_history(snapshot, output / "history.json"), **extra}
     finally:
         con.close()
 
 
-def verify_backup(directory: Path) -> dict:
+def snapshot_files(directory: Path) -> frozenset[str]:
     private_directory(directory)
     data = json.loads(read_private(directory / "snapshot.json", 65536))
-    names = {"ledger.sqlite3", "usage.jsonl", "history.json"}
     if (not isinstance(data, dict) or set(data) != {"version", "created_at", "files"}
-            or data["version"] != 1 or not isinstance(data["files"], dict)
-            or set(data["files"]) != names):
+            or type(data["version"]) is not int or data["version"] not in (1, 2)
+            or not isinstance(data["files"], dict)):
+        raise StateError("INVALID_BACKUP_MANIFEST")
+    names = BASE_SNAPSHOT_FILES if data["version"] == 1 else ATTRIBUTION_SNAPSHOT_FILES
+    if set(data["files"]) != names:
+        raise StateError("INVALID_BACKUP_MANIFEST")
+    return names
+
+
+def verify_backup(directory: Path) -> dict:
+    names = snapshot_files(directory)
+    data = json.loads(read_private(directory / "snapshot.json", 65536))
+    if set(data.get("files", {})) != names:
         raise StateError("INVALID_BACKUP_MANIFEST")
     for name, expected in data["files"].items():
         if hashlib.sha256(read_private(directory / name)).hexdigest() != expected:
             raise StateError("BACKUP_HASH_MISMATCH")
-    return {"backup_valid": True, **verify_history(directory / "ledger.sqlite3", directory / "history.json")}
+    extra = {}
+    if names == ATTRIBUTION_SNAPSHOT_FILES:
+        key = read_private(directory / "attribution-key.txt", 128).decode("ascii")
+        if len(key) != 65 or not key.endswith("\n"):
+            raise StateError("ATTRIBUTION_STATE_INVALID")
+        con = ledger_connection(directory / "ledger.sqlite3")
+        try:
+            extra = attribution_evidence(read_private(directory / "attribution.jsonl"), key[:-1], con)
+        finally:
+            con.close()
+    return {"backup_valid": True, **verify_history(directory / "ledger.sqlite3", directory / "history.json"), **extra}
 
 
 def restore_new(directory: Path, output: Path) -> dict:
@@ -247,7 +314,7 @@ def restore_new(directory: Path, output: Path) -> dict:
     verify_backup(directory)
     private_directory(output.parent)
     private_directory(output, create=True)
-    for name in ("ledger.sqlite3", "usage.jsonl", "history.json", "snapshot.json"):
+    for name in sorted(snapshot_files(directory) | {"snapshot.json"}):
         write_new(output / name, read_private(directory / name))
     return {"isolated_restore_verified": True, **verify_backup(output)}
 
@@ -259,6 +326,9 @@ def main(argv=None):
     backup.add_argument("--ledger", type=Path, required=True)
     backup.add_argument("--usage-log", type=Path, required=True)
     backup.add_argument("--output", type=Path, required=True)
+    backup.add_argument("--attribution-log", type=Path)
+    backup.add_argument("--attribution-key-file", type=Path,
+                        help="Existing private 0600 hex HMAC key file, never a command-line key.")
     check = sub.add_parser("verify")
     check.add_argument("--backup", type=Path, required=True)
     restore = sub.add_parser("restore-new")
@@ -267,7 +337,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "backup":
-            result = create_backup(args.ledger, args.usage_log, args.output)
+            key = None
+            if args.attribution_key_file is not None:
+                raw = read_private(args.attribution_key_file, 128).decode("ascii")
+                if len(raw) != 65 or not raw.endswith("\n"):
+                    raise StateError("ATTRIBUTION_STATE_INVALID")
+                key = raw[:-1]
+            result = create_backup(args.ledger, args.usage_log, args.output,
+                                   attribution_log=args.attribution_log, attribution_key=key)
         elif args.command == "verify":
             result = verify_backup(args.backup)
         else:

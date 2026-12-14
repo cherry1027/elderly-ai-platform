@@ -182,6 +182,7 @@ class AISpendingGovernor:
     def __init__(
         self, approval_path: Path | None, ledger_path: Path,
         *, clock: Callable[[], float] = time.time, budget_policy_path: Path | None = None,
+        story_cost_observer=None,
     ) -> None:
         self.approval_path = Path(approval_path) if approval_path is not None else None
         self.ledger_path = Path(ledger_path)
@@ -190,6 +191,7 @@ class AISpendingGovernor:
         self._seen_ledger = False
         self._ledger_identity: tuple[int, int] | None = None
         self._policy_digest: str | None = None
+        self.story_cost_observer = story_cost_observer
 
     def _now(self) -> float:
         try:
@@ -680,6 +682,11 @@ class AISpendingGovernor:
                 WHERE approval_id=?""", (calls + 1, reserved + ceiling,
                 now, approval.approval_id))
             connection.execute("COMMIT")
+            if self.story_cost_observer is not None:
+                # Attribution must be durable before dispatch. If the sidecar
+                # fails, keep the committed reservation and fail closed; never
+                # release uncertain money or dispatch after evidence failure.
+                self.story_cost_observer.record_reservation(reservation_id, operation, model, ceiling)
             return reservation_id
         except APIError:
             raise

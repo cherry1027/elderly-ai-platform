@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
+from app.core.story_limits import MAX_SAVED_STORY_CHARACTERS
 from app.schemas.story_projects import LanguageCode, StrictRequest, StrictResponse
 
 
@@ -31,7 +32,7 @@ class StoryDraftPatch(StrictRequest):
         {"content": "Jag växte upp i Malmö. Detta är min egen formulering.", "expected_revision": 1},
     ]})
 
-    content: str = Field(min_length=1, max_length=20_000)
+    content: str = Field(min_length=1, max_length=MAX_SAVED_STORY_CHARACTERS)
     expected_revision: int = Field(ge=1)
 
     @field_validator("content", mode="before")
@@ -118,8 +119,8 @@ class StoryDraftResponse(StrictResponse):
     style: Literal["warm"]
     version: int = Field(ge=1)
     revision: int = Field(ge=1)
-    content: str = Field(min_length=1, max_length=20_000)
-    original_content: str = Field(min_length=1, max_length=20_000)
+    content: str = Field(min_length=1, max_length=MAX_SAVED_STORY_CHARACTERS)
+    original_content: str = Field(min_length=1, max_length=MAX_SAVED_STORY_CHARACTERS)
     mode: Literal["mock"]
     source_memories: list[StorySourceMemory] = Field(min_length=1, max_length=200)
     verification: StoryVerificationReport
@@ -169,6 +170,6 @@ class StoryEditResponse(StrictResponse):
     id: UUID
     draft_id: UUID
     revision: int = Field(ge=2)
-    previous_content: str = Field(min_length=1, max_length=20_000)
-    content: str = Field(min_length=1, max_length=20_000)
+    previous_content: str = Field(min_length=1, max_length=MAX_SAVED_STORY_CHARACTERS)
+    content: str = Field(min_length=1, max_length=MAX_SAVED_STORY_CHARACTERS)
     created_at: datetime

@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
+from app.core.story_limits import MAX_SAVED_STORY_CHARACTERS
 from app.schemas.story_drafts import StoryDraftResponse
 from app.schemas.story_projects import (
     ConversationSessionResponse, LanguageCode, StrictRequest, StrictResponse,
@@ -63,7 +64,7 @@ class StoryExportContext(StrictResponse):
 
 class SavedStoryExport(StrictResponse):
     export: StoryExportMetadata
-    content: str = Field(min_length=1, max_length=20_000)
+    content: str = Field(min_length=1, max_length=MAX_SAVED_STORY_CHARACTERS)
 
     @model_validator(mode="after")
     def saved_revision_matches_audit(self):

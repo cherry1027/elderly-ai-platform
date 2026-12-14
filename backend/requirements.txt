@@ -11,3 +11,5 @@ websockets==17.2
 cryptography==48.0.0
 numpy==2.5.4
 praat-parselmouth==0.4.7
+# Bounded decode and metadata-free JPEG output for M2 private photos.
+Pillow==13.0.0

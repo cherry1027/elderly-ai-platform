@@ -8,9 +8,12 @@ from starlette.responses import JSONResponse
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-MAX_API_BODY_BYTES = 262_144  # Fits 20k story characters even as escaped JSON.
+MAX_API_BODY_BYTES = 256 * 1024
+MAX_STORY_EDIT_BODY_BYTES = 512 * 1024  # Fits 40k escaped Unicode code points.
 API_BODY_TIMEOUT_SECONDS = 30
 _AUDIO_PATH = re.compile(r"^/api/v[12]/story-sessions/[^/]+/transcribe/?$")
+_PHOTO_PATH = re.compile(r"^/api/v2/story-projects/[^/]+/photos/?$")
+_DRAFT_EDIT_PATH = re.compile(r"^/api/v[12]/story-drafts/[^/]+/?$")
 logger = logging.getLogger("memy.api")
 
 
@@ -56,7 +59,12 @@ class APISafetyMiddleware:
 
         # Audio must authenticate/authorize before reading multipart bytes. Its
         # existing streaming parser has separate 25 MB / 30 second bounds.
-        if not _AUDIO_PATH.fullmatch(scope["path"]):
+        photo_upload=scope.get('method')=='POST' and _PHOTO_PATH.fullmatch(scope['path'])
+        if not (_AUDIO_PATH.fullmatch(scope["path"]) or photo_upload):
+            body_limit = MAX_API_BODY_BYTES
+            if scope.get("method") == "PATCH" and _DRAFT_EDIT_PATH.fullmatch(scope["path"]):
+                body_limit = MAX_STORY_EDIT_BODY_BYTES
+            too_large = f"API request body must not exceed {body_limit // 1024} KiB."
             lengths = [value for key, value in scope.get("headers", []) if key.lower() == b"content-length"]
             if lengths:
                 try:
@@ -66,8 +74,8 @@ class APISafetyMiddleware:
                 except ValueError:
                     await error(422, "VALIDATION_ERROR", "Request validation failed.")
                     return
-                if length > MAX_API_BODY_BYTES:
-                    await error(413, "REQUEST_TOO_LARGE", "API request body must not exceed 256 KiB.")
+                if length > body_limit:
+                    await error(413, "REQUEST_TOO_LARGE", too_large)
                     return
             buffered = bytearray()
             total = 0
@@ -79,8 +87,8 @@ class APISafetyMiddleware:
                             return
                         chunk = frame.get("body", b"")
                         total += len(chunk)
-                        if total > MAX_API_BODY_BYTES:
-                            await error(413, "REQUEST_TOO_LARGE", "API request body must not exceed 256 KiB.")
+                        if total > body_limit:
+                            await error(413, "REQUEST_TOO_LARGE", too_large)
                             return
                         buffered.extend(chunk)
                         if not frame.get("more_body", False):

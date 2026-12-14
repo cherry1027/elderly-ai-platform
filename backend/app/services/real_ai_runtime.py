@@ -85,6 +85,18 @@ class RealAIRuntime:
         if settings.real_ai_enabled and settings.real_ai_usage_log_path is not None:
             from app.services.ai_usage import UsageObserver
             self.usage_observer = UsageObserver(settings.real_ai_usage_log_path)
+        if settings.real_ai_enabled and (settings.real_ai_story_cost_log_path is not None
+                                        or settings.real_ai_story_cost_key is not None):
+            from app.services.story_cost_attribution import StoryCostAttribution, unavailable
+            if (self.usage_observer is None or settings.real_ai_story_cost_log_path is None
+                or settings.real_ai_story_cost_key is None):
+                raise unavailable()
+            paths = (settings.real_ai_story_cost_log_path, settings.real_ai_usage_log_path,
+                     settings.ai_usage_ledger_path)
+            if len({path.resolve() for path in paths}) != len(paths):
+                raise unavailable()
+            self.governor.story_cost_observer = StoryCostAttribution(settings.real_ai_story_cost_log_path,
+                settings.real_ai_story_cost_key.get_secret_value())
         self.models = (settings.real_ai_transcription_model, settings.openai_text_model,
                        settings.openai_verifier_model, settings.real_ai_speech_model)
         if settings.real_ai_enabled and provider is None and self.configured:

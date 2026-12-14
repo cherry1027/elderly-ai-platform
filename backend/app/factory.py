@@ -17,6 +17,10 @@ from app.api.story_drafts import router as story_drafts_router
 from app.api.exports import router as exports_router
 from app.api.real_ai import router as real_ai_router
 from app.api.real_ai_live import router as live_talk_router
+from app.api.m2_media import router as m2_media_router
+from app.api.m2_pdf import router as m2_pdf_router
+from app.api.combined_stories import router as combined_stories_router
+from app.services.photo_pdf import PhotoPdfRenderer
 from app.core.config import Settings
 from app.core.api_safety import APISafetyMiddleware
 from app.core.errors import APIError, api_error_handler, validation_error_handler
@@ -60,10 +64,15 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         application.state.audio_slots = asyncio.Semaphore(2)
+        # A 24 MP decoder can briefly need a large pixel buffer. Keep only one
+        # photo job active, independently of Talk's existing concurrency slots.
+        application.state.m2_photo_slots = asyncio.Semaphore(1)
         application.state.real_ai_slots = asyncio.Semaphore(2)
         application.state.live_talk_slots = asyncio.Semaphore(2)
         application.state.live_talk_users = set()
         application.state.pdf_slots = asyncio.Semaphore(2)
+        application.state.m2_pdf_slots = asyncio.Semaphore(1)
+        application.state.book_slots = asyncio.Semaphore(1)
         application.state.pdf_tasks = set()
         async with httpx.AsyncClient(
             timeout=config.request_timeout_seconds,
@@ -111,6 +120,7 @@ def create_app(
     )
     application.state.pdf_renderer = pdf_renderer or PdfRenderer()
     application.state.real_pdf_renderer = RealPdfRenderer()
+    application.state.photo_pdf_renderer = PhotoPdfRenderer()
     application.state.real_ai = RealAIRuntime(config, provider=real_ai_provider)
     application.add_exception_handler(APIError, api_error_handler)
     application.add_exception_handler(RequestValidationError, validation_error_handler)
@@ -136,5 +146,8 @@ def create_app(
     application.include_router(exports_router, responses=API_GUARD_RESPONSES)
     application.include_router(real_ai_router, responses=API_GUARD_RESPONSES)
     application.include_router(live_talk_router)
+    application.include_router(m2_media_router,responses=API_GUARD_RESPONSES)
+    application.include_router(m2_pdf_router,responses=API_GUARD_RESPONSES)
+    application.include_router(combined_stories_router, prefix="/api/v2/book", responses=API_GUARD_RESPONSES)
     return application
 

@@ -41,7 +41,7 @@ Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0, le=100_000)]
 
 
-async def render_document(request: Request, *, renderer=None, **options) -> PdfDocument:
+async def render_document(request: Request, *, renderer=None, maximum_pages=100, **options) -> PdfDocument:
     """Bound CPU work; a timed-out worker retains its slot until actually done."""
     slots = request.app.state.pdf_slots
     if slots.locked():
@@ -75,7 +75,7 @@ async def render_document(request: Request, *, renderer=None, **options) -> PdfD
     if (not isinstance(document, PdfDocument) or type(document.data) is not bytes
         or not 20 <= len(document.data) <= 2_000_000
         or not document.data.startswith(b"%PDF-") or not document.data.rstrip().endswith(b"%%EOF")
-        or type(document.page_count) is not int or not 1 <= document.page_count <= 100
+        or type(document.page_count) is not int or not 1 <= document.page_count <= maximum_pages
         or not isinstance(document.filename, str) or len(document.filename) > 100
         or not re.fullmatch(SAFE_PDF_FILENAME, document.filename)):
         raise APIError(503, "PDF_GENERATION_FAILED", "The document could not be generated.")

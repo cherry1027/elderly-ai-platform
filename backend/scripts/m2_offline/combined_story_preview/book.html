@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Memy · Combine chapters</title>
+  <link rel="stylesheet" href="/book.css">
+  <script defer src="/book.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main" data-text="skip">Skip to content</a>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <span class="brand"><span class="brand-icon" aria-hidden="true"></span>Memy</span>
+      <nav class="languages" aria-label="Language" id="languages">
+        <a href="/?lang=en" hreflang="en">English</a>
+        <a href="/?lang=sv" hreflang="sv" lang="sv">Svenska</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell" id="main">
+    <div class="page-intro">
+      <p class="eyebrow" data-text="preview">Local preview</p>
+      <h1 data-text="heading">Combine your chapters</h1>
+      <p class="lead" data-text="introduction">Bring four or five saved chapters together. Review one continuous story before downloading it as a PDF.</p>
+    </div>
+
+    <form id="combine-form">
+      <div class="builder" id="builder">
+        <section class="card chapters-card" aria-labelledby="select-title">
+          <div class="section-head">
+            <h2 id="select-title" data-text="chapterHeading">Saved chapters</h2>
+            <p class="count" id="count" aria-live="polite"></p>
+          </div>
+          <p class="section-copy" data-text="chapterHelp">Choose four or five chapters. Move them into the order you want to read them.</p>
+          <p id="loading" class="quiet" role="status" data-text="loading">Loading saved chapters…</p>
+          <ol id="chapters" class="chapter-list" aria-label="Saved chapter order"></ol>
+        </section>
+
+        <section class="card compose-card" aria-labelledby="settings-title">
+          <h2 id="settings-title" data-text="storyHeading">Your new story</h2>
+          <label for="story-title" data-text="titleLabel">Story title</label>
+          <input id="story-title" name="title" type="text" maxlength="240" autocomplete="off" aria-describedby="title-help" disabled>
+          <p class="quiet" id="title-help" data-text="titleHelp">Optional. Leave this blank to use the suggested title.</p>
+          <p class="preview-note" id="mode-note" data-text="modeHelp">This preview uses fictional chapters and sample polishing.</p>
+          <button class="button primary" type="submit" id="compose" disabled data-text="compose">Combine chapters</button>
+          <p id="status" class="status" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+        </section>
+      </div>
+    </form>
+    <noscript><p>Enable JavaScript to use this preview. Aktivera JavaScript för att använda förhandsvisningen.</p></noscript>
+
+    <section class="card result" id="result" aria-labelledby="result-title" hidden>
+      <div class="result-tools">
+        <div>
+          <p class="eyebrow" id="review-label" data-text="reviewHeading">Review your story</p>
+          <h2 tabindex="-1" id="result-title"></h2>
+          <p class="quiet" id="result-count"></p>
+        </div>
+        <a id="download" class="button primary" data-text="download">Download PDF</a>
+      </div>
+      <p class="review-message" id="review-note" data-text="reviewHelp">Read through the story to check that it sounds like you.</p>
+      <p class="preview-note" id="stale-note" role="status" hidden data-text="staleHelp">The chapter selection or title has changed. Combine again to update this story.</p>
+      <article id="story" class="story-text" aria-labelledby="result-title"></article>
+    </section>
+  </main>
+</body>
+</html>

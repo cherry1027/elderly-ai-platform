@@ -41,6 +41,7 @@ before(async () => {
   await db.exec(`
     CREATE ROLE anon NOLOGIN;
     CREATE ROLE authenticated NOLOGIN;
+    CREATE ROLE service_role NOLOGIN;
     CREATE SCHEMA auth;
     CREATE SCHEMA storage;
     CREATE SCHEMA extensions;

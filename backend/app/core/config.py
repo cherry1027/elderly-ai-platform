@@ -80,6 +80,15 @@ class Settings(BaseSettings):
     real_ai_voice: str = "marin"
     real_ai_swedish_preview_cedar: bool = False
     real_ai_usage_log_path: Path | None = None
+    # Optional server-only cost attribution. No spending approval is implied.
+    # A private 0700 log directory and a stable 32-byte hex HMAC key are required.
+    real_ai_story_cost_log_path: Path | None = None
+    real_ai_story_cost_key: SecretStr | None = None
+    # M2 media is additive and independent of paid-AI activation. Default OFF.
+    m2_media_enabled: bool = False
+    m2_book_enabled: bool = False
+    m2_photo_cleanup_enabled: bool = False
+    m2_storage_timeout_seconds: float = Field(default=20, gt=0, le=30)
     # Durable speech is opt-in. Keep the encryption key on the server only.
     real_ai_speech_storage_path: Path | None = None
     real_ai_speech_encryption_key: SecretStr | None = None

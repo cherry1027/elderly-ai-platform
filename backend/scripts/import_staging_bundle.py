@@ -1,7 +1,8 @@
 """Import one authenticated, bounded state bundle into a NEW private directory.
 
 No provider call, fresh ledger, budget reset, control rewrite or activation.
-Encoder helper accepts seven already-reviewed byte strings in memory. The CLI
+Encoder accepts seven reviewed byte strings, or nine with the optional M2
+attribution snapshot/key, in memory. The CLI
 reads only its ciphertext file and the existing speech key from the environment.
 """
 from __future__ import annotations
@@ -49,6 +50,7 @@ ENTRIES = frozenset({
     "snapshot/ledger.sqlite3", "snapshot/usage.jsonl", "snapshot/history.json", "snapshot/snapshot.json",
     "controls/approval.json", "controls/budget-policy.json", "controls/pilot-cohort.json",
 })
+ATTRIBUTION_ENTRIES = ENTRIES | {"snapshot/attribution.jsonl", "snapshot/attribution-key.txt"}
 _INFO = b"memy-staging-state-import-v1"
 _SHA = re.compile(r"[a-f0-9]{64}\Z")
 _SERVICE = re.compile(r"srv-[a-z0-9]{10,64}\Z")
@@ -88,13 +90,13 @@ def _decode(value, maximum):
 
 def encrypt_bundle(entries: Mapping[str, bytes], speech_key: str, *, service_id=EXPECTED_SERVICE_ID) -> bytes:
     """No filesystem reads/writes. Fresh random salt/nonce, service-bound AAD."""
-    _check(isinstance(entries, Mapping) and set(entries) == ENTRIES)
+    _check(isinstance(entries, Mapping) and set(entries) in (ENTRIES, ATTRIBUTION_ENTRIES))
     _check(all(type(value) is bytes for value in entries.values()))
     _check(sum(map(len, entries.values())) <= MAX_BUNDLE_BYTES)
     _check(isinstance(service_id, str) and _SERVICE.fullmatch(service_id))
     stream = BytesIO()
     with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
-        for name in sorted(ENTRIES):
+        for name in sorted(entries):
             item = zipfile.ZipInfo(name)
             item.compress_type = zipfile.ZIP_DEFLATED
             item.external_attr = (stat.S_IFREG | 0o600) << 16
@@ -134,7 +136,8 @@ def _unpack(ciphertext, speech_key):
     entries = {}
     with zipfile.ZipFile(BytesIO(payload), "r") as archive:
         members = archive.infolist()
-        _check(len(members) == len(ENTRIES) and {item.filename for item in members} == ENTRIES)
+        names = {item.filename for item in members}
+        _check(names in (ENTRIES, ATTRIBUTION_ENTRIES) and len(members) == len(names))
         _check(not archive.comment and sum(item.file_size for item in members) <= MAX_BUNDLE_BYTES)
         for item in members:
             mode = item.external_attr >> 16
@@ -177,10 +180,11 @@ def _validate_runtime(directory, *, clock):
         _check(remaining > 0 and totals["global_remaining_microusd"] >= remaining)
     finally:
         connection.close()
+    extra = {"attribution_preserved": True, "attributed_reservations": backup["attributed_reservations"]} if backup.get("attribution_preserved") else {}
     return {"history_preserved": bool(history["history_preserved"]),
             "snapshot_verified": bool(backup["backup_valid"]), "reservations": history["reservations"],
             "approvals": history["approvals"], "cohort_members": len(cohort),
-            "remote_hold_retained": True, "control_files_verified": True}
+            "remote_hold_retained": True, "control_files_verified": True, **extra}
 
 
 def _remove_owned_output(path, identity):
@@ -203,13 +207,13 @@ def import_bundle(cipher_file: Path, expected_sha256: str, output: Path, speech_
         workspace = Path(temporary)
         private_directory(workspace)
         snapshot = private_directory(workspace / "snapshot", create=True)
-        for name in sorted(ENTRIES):
+        for name in sorted(entries):
             if name.startswith("snapshot/"):
                 write_new(snapshot / name.split("/", 1)[1], entries[name])
         verify_backup(snapshot)
         staged = workspace / "runtime"
         restore_new(snapshot, staged)
-        for name in sorted(ENTRIES):
+        for name in sorted(entries):
             if name.startswith("controls/"):
                 write_new(staged / name.split("/", 1)[1], entries[name])
         result = _validate_runtime(staged, clock=clock)

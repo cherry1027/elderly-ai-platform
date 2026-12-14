@@ -1,5 +1,5 @@
 import { useCallback } from 'react';
-import { BackHandler } from 'react-native';
+import { BackHandler, Platform } from 'react-native';
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
 import { useAuth } from '../auth/AuthProvider';
 import { PreferenceLoading } from '../components/PreferenceLoading';
@@ -32,6 +32,7 @@ export default function LoginRoute() {
   return <LoginScreen language={language} busy={auth.status === 'busy'}
     blocked={auth.status === 'blocked' || auth.error === 'configuration'} error={auth.error}
     onSignIn={auth.signIn}
+    onUseSetupCode={Platform.OS === 'web' ? () => { router.push('/auth/callback'); } : undefined}
     onRetryCleanup={auth.status === 'blocked' ? () => { void auth.signOut().catch(() => {}); } : undefined}
     onBack={back} />;
 }

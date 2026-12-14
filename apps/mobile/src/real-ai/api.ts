@@ -1,3 +1,4 @@
+import { MAX_SAVED_STORY_CHARACTERS } from '../api/story-draft-limits';
 import { fetch as nativeFetch } from 'expo/fetch';
 import { CryptoDigestAlgorithm, digest, digestStringAsync } from 'expo-crypto';
 import { apiBackoff, BackoffWaitError, parseRetryAdvice } from '../api/backoff';
@@ -133,7 +134,7 @@ export function decodeDraft(value: unknown, scope: Pick<RealScope, 'projectId' |
     'original_content', 'mode', 'source_memories', 'verification', 'provenance', 'created_at', 'updated_at']);
   if (!uuid(v.draft_id) || !uuid(v.project_id) || v.project_id.toLowerCase() !== scope.projectId.toLowerCase() ||
     !['needs_review', 'edited'].includes(v.status as string) || v.language !== scope.language || v.style !== 'warm' ||
-    !positive(v.version) || !positive(v.revision) || !text(v.content, 20_000) || !text(v.original_content, 20_000) ||
+    !positive(v.version) || !positive(v.revision) || !text(v.content, MAX_SAVED_STORY_CHARACTERS) || !text(v.original_content, MAX_SAVED_STORY_CHARACTERS) ||
     v.mode !== 'real' || !validDate(v.created_at) || !validDate(v.updated_at) ||
     !Array.isArray(v.source_memories) || v.source_memories.length < 1 || v.source_memories.length > 200) invalid();
   const sources = (v.source_memories as unknown[]).map(item => {
@@ -156,8 +157,8 @@ export function decodeDraft(value: unknown, scope: Pick<RealScope, 'projectId' |
     (report.status === 'stale_sources' && report.sources_current)) invalid();
   return { ...v, source_memories: sources, provenance: provenance(v.provenance) } as unknown as RealDraft;
 }
-function list<T>(value: unknown, decode: (value: unknown) => T, identity: (item: T) => string): T[] {
-  if (!Array.isArray(value) || value.length > 100) invalid();
+function list<T>(value: unknown, decode: (value: unknown) => T, identity: (item: T) => string, maximum = 100): T[] {
+  if (!Array.isArray(value) || value.length > maximum) invalid();
   const items = (value as unknown[]).map(decode);
   if (new Set(items.map(identity)).size !== items.length) invalid();
   return items;
@@ -387,9 +388,9 @@ function decodeSpeechBase64(encoded: unknown, size: number) {
 }
 
 /** Separate v2 transport: fixed relative paths only, owner-fenced tokens, no redirect or automatic retry. */
-async function execute<T>(options: ListStoryProjectsOptions, path: string, method: 'GET' | 'POST' | 'PATCH',
+export async function execute<T>(options: ListStoryProjectsOptions, path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
   decode: (value: unknown, operationId?: string) => T | Promise<T>, body?: string | FormData, key?: string,
-  binary?: 'pdf' | 'wav' | 'wav-or-json', stream?: ConversationStream): Promise<T> {
+  binary?: 'pdf' | 'wav' | 'wav-or-json' | 'jpeg', stream?: ConversationStream, extraSafeCodes?: ReadonlySet<string>): Promise<T> {
   const origin = normalizeMobileApiBaseUrl(options.baseUrl), lease = apiBackoff.capture();
   if (key !== undefined) validateStoryProjectId(key);
   const timeout = options.timeoutMs ?? 60_000;
@@ -455,7 +456,7 @@ async function execute<T>(options: ListStoryProjectsOptions, path: string, metho
     dispatched = true;
     let response: Response;
     try { response = await request(`${origin}/api/v2/${path}`, { method, headers: {
-      Authorization: `Bearer ${token}`, Accept: binary === 'pdf' ? 'application/pdf' : binary ? 'audio/wav' : stream ? 'text/event-stream' : 'application/json',
+      Authorization: `Bearer ${token}`, Accept: binary === 'jpeg' ? 'image/jpeg' : binary === 'pdf' ? 'application/pdf' : binary ? 'audio/wav' : stream ? 'text/event-stream' : 'application/json',
       ...(typeof body === 'string' ? { 'Content-Type': 'application/json' } : {}), ...(key ? { 'Idempotency-Key': key } : {}),
     }, ...(body !== undefined ? { body } : {}), credentials: 'omit', cache: 'no-store', redirect: 'error', signal: controller.signal }); }
     catch { check(); throw new RealAiError('network', undefined, method !== 'GET'); }
@@ -465,7 +466,7 @@ async function execute<T>(options: ListStoryProjectsOptions, path: string, metho
     if (!response.ok) {
       let code: string | undefined;
       try { const error = await response.json(); const raw = error?.error?.code;
-        if (SAFE_CODES.has(raw)) code = raw;
+        if (SAFE_CODES.has(raw) || extraSafeCodes?.has(raw)) code = raw;
       } catch { /* Never expose an upstream body. */ }
       check();
       throw responseError(response.status, code, response.headers.get('x-memy-recovery'), response.headers.get('retry-after'), operationId);
@@ -473,9 +474,9 @@ async function execute<T>(options: ListStoryProjectsOptions, path: string, metho
     let value: unknown, privateBytes: Uint8Array | undefined;
     try {
       const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
-      const expectedType = binary === 'pdf' ? 'application/pdf' : binary === 'wav' ||
+      const expectedType = binary === 'jpeg' ? 'image/jpeg' : binary === 'pdf' ? 'application/pdf' : binary === 'wav' ||
         (binary === 'wav-or-json' && contentType !== 'application/json') ? 'audio/wav' : undefined;
-      const maximum = expectedType === 'audio/wav' ? 10_000_000 : 2_000_000;
+      const maximum = expectedType === 'image/jpeg' ? 5_242_880 : expectedType === 'audio/wav' ? 10_000_000 : 2_000_000;
       const length = response.headers.get('content-length');
       const hasStream = stream && contentType === 'text/event-stream';
       const maximumLength = hasStream && stream.autoplay ? MAX_VOICE_STREAM_BYTES : maximum;
@@ -510,9 +511,11 @@ function scopePath(scope: RealScope, leaf: string) {
   return `story-sessions/${id}/${leaf}`;
 }
 export const getRealCapabilities = (options: ListStoryProjectsOptions) => execute(options, 'capabilities', 'GET', decodeCapabilities);
-function page(offset: number) {
+// Fetch full saved text in small pages within the existing response-byte ceiling.
+export const REAL_DRAFT_PAGE_SIZE = 2;
+function page(offset: number, limit = 100) {
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100_000) throw new RealAiError('validation');
-  return `limit=100&offset=${offset}`;
+  return `limit=${limit}&offset=${offset}`;
 }
 export function getRealTranscripts(scope: RealScope, offset = 0) {
   return execute(scope, scopePath(scope, `transcripts?${page(offset)}`), 'GET', value => list(value, v => decodeTranscript(v, scope), v => v.transcript_id));
@@ -627,8 +630,8 @@ export function reviewRealMemory(scope: RealScope, memory: RealMemory, status: '
   }, JSON.stringify({ expected_version: memory.version, status, ...(correction !== undefined ? { corrected_value: correction } : {}) }));
 }
 export function getRealDrafts(scope: RealScope, offset = 0) {
-  return execute(scope, `story-projects/${validateStoryProjectId(scope.projectId)}/drafts?${page(offset)}`, 'GET',
-    value => list(value, v => decodeDraft(v, scope), v => v.draft_id).sort((a, b) => b.version - a.version));
+  return execute(scope, `story-projects/${validateStoryProjectId(scope.projectId)}/drafts?${page(offset, REAL_DRAFT_PAGE_SIZE)}`, 'GET',
+    value => list(value, v => decodeDraft(v, scope), v => v.draft_id, REAL_DRAFT_PAGE_SIZE).sort((a, b) => b.version - a.version));
 }
 export function getRealDraft(scope: RealScope, draftId: string) {
   return execute(scope, `story-drafts/${validateStoryProjectId(draftId)}`, 'GET', value => {
@@ -640,7 +643,7 @@ export function generateRealDraft(scope: RealScope, key: string) {
     JSON.stringify({ language: scope.language, style: 'warm', confirm_generation: true }), key);
 }
 export function editRealDraft(scope: RealScope, baseline: RealDraft, content: string) {
-  if (!text(content, 20_000) || baseline.project_id !== scope.projectId || baseline.language !== scope.language) throw new RealAiError('validation');
+  if (!text(content, MAX_SAVED_STORY_CHARACTERS) || baseline.project_id !== scope.projectId || baseline.language !== scope.language) throw new RealAiError('validation');
   return execute(scope, `story-drafts/${validateStoryProjectId(baseline.draft_id)}`, 'PATCH', value => {
     const after = decodeDraft(value, scope);
     if (after.draft_id !== baseline.draft_id || after.revision !== baseline.revision + 1 || after.version !== baseline.version ||
@@ -649,11 +652,11 @@ export function editRealDraft(scope: RealScope, baseline: RealDraft, content: st
   }, JSON.stringify({ expected_revision: baseline.revision, content }));
 }
 export function getRealDraftHistory(scope: RealScope, draftId: string, offset = 0) {
-  return execute(scope, `story-drafts/${validateStoryProjectId(draftId)}/history?${page(offset)}`, 'GET', value => list(value, item => {
+  return execute(scope, `story-drafts/${validateStoryProjectId(draftId)}/history?${page(offset, REAL_DRAFT_PAGE_SIZE)}`, 'GET', value => list(value, item => {
     const v = row(item, ['id', 'draft_id', 'revision', 'previous_content', 'content', 'created_at']);
-    if (!uuid(v.id) || v.draft_id !== draftId || !positive(v.revision) || !text(v.previous_content, 20_000) || !text(v.content, 20_000) || !validDate(v.created_at)) invalid();
+    if (!uuid(v.id) || v.draft_id !== draftId || !positive(v.revision) || !text(v.previous_content, MAX_SAVED_STORY_CHARACTERS) || !text(v.content, MAX_SAVED_STORY_CHARACTERS) || !validDate(v.created_at)) invalid();
     return v as unknown as StoryEdit;
-  }, v => v.id));
+  }, v => v.id, REAL_DRAFT_PAGE_SIZE));
 }
 export function exportRealDraft(scope: RealScope, draft: RealDraft) {
   return execute(scope, `story-drafts/${validateStoryProjectId(draft.draft_id)}/export`, 'POST', value => {

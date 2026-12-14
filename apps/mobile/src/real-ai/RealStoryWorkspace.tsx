@@ -18,7 +18,7 @@ import { useGuardedLeave } from '../navigation/useGuardedLeave';
 import { colors, layout } from '../theme';
 import { createRealSpeech, downloadRealExport, editRealDraft, exportRealDraft, findRealOperation, generateRealDraft, getRealCapabilities, getRealDraftHistory, getRealExports,
   getRealDraft, getRealDrafts, getRealMemories, getRealMessages, getRealOperation, getRealSpeechAudio, getPreparedRealSpeech, getRealTranscripts,
-  RealAiError, decodeRealTextTurn, hashRealText, isTalkPreview, reviewRealMemory, saveRealMemoryFromMessage, sendRealMessage, sendRealTextMessage, transcribeRealRecording,
+  REAL_DRAFT_PAGE_SIZE, RealAiError, decodeRealTextTurn, hashRealText, isTalkPreview, reviewRealMemory, saveRealMemoryFromMessage, sendRealMessage, sendRealTextMessage, transcribeRealRecording,
   type RealCapabilities, type RealDraft, type RealExport, type RealMemory, type RealMessage, type RealScope, type RealTranscript, type RealTurn,
   type SpeechMetadata, type RealConversationProgress } from './api';
 import type { RealAiConfig } from './config';
@@ -44,6 +44,10 @@ type Activity = 'recording' | 'recording-limit' | 'speech' | 'story' | 'pdf' | '
 type TypedOutbox = { key: string; text: string };
 type Resource = 'transcripts' | 'messages' | 'memories' | 'drafts' | 'history' | 'exports';
 type Pages = Record<Resource, number | null>;
+function nextPage(resource: Resource, count: number, offset = 0): number | null {
+  const limit = resource === 'drafts' || resource === 'history' ? REAL_DRAFT_PAGE_SIZE : 100;
+  return count === limit ? offset + count : null;
+}
 type ReadState = { loaded: boolean; loading: boolean; error: string };
 const emptyReads = (): Record<Resource, ReadState> => Object.fromEntries(
   ['transcripts', 'messages', 'memories', 'drafts', 'history', 'exports'].map(name => [name, { loaded: false, loading: false, error: '' }]),
@@ -364,7 +368,7 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
     const current = scope(signal, id);
     const result = await Promise.all([getRealTranscripts(current), getRealMessages(current), getRealMemories(current), getRealDrafts(current)]);
     const nextPages = { ...emptyPages(), transcripts: result[0].length === 100 ? 100 : null, messages: result[1].length === 100 ? 100 : null,
-      memories: result[2].length === 100 ? 100 : null, drafts: result[3].length === 100 ? 100 : null };
+      memories: result[2].length === 100 ? 100 : null, drafts: nextPage('drafts', result[3].length) };
     // A native share return can select an older version outside the newest page.
     if (selected && !result[3].some(item => item.draft_id === selected)) {
       const savedSelection = await getRealDraft(current, selected); check(); result[3].push(savedSelection);
@@ -415,11 +419,11 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
         const items = await getRealDraftHistory(owned, selectedDraft!.draft_id); if (!current() || historyIdentity.current !== key) return;
         count = items.length; setHistory(items);
         if (!historyCache.current.has(key) && historyCache.current.size >= 10) historyCache.current.delete(historyCache.current.keys().next().value!);
-        historyCache.current.set(key, { items, page: count === 100 ? 100 : null });
+        historyCache.current.set(key, { items, page: nextPage('history', count) });
       }
       if (resource === 'exports') { const items = await getRealExports(owned); if (!current()) return; count = items.length; setExports(items); }
       if (!current()) return;
-      setPages(previous => ({ ...previous, [resource]: count === 100 ? 100 : null }));
+      setPages(previous => ({ ...previous, [resource]: nextPage(resource, count) }));
       updateRead(resource, { loaded: true, loading: false, error: '' });
     }).catch(error => {
       if (!current()) return;
@@ -1073,9 +1077,9 @@ function Workspace({ language, user, project, config, getAccessToken, onBack, on
       if (resource === 'drafts') { const items = await getRealDrafts(current, offset); check(); count = items.length; setDrafts(previous => appendUnique(previous, items, item => item.draft_id).sort((a, b) => b.version - a.version)); }
       if (resource === 'history' && draft) { const items = await getRealDraftHistory(current, draft.draft_id, offset); check(); count = items.length;
         setHistory(previous => { const combined = appendUnique(previous ?? [], items, item => item.id);
-          historyCache.current.set(`${draft.draft_id}:${draft.revision}`, { items: combined, page: count === 100 ? offset + 100 : null }); return combined; }); }
+          historyCache.current.set(`${draft.draft_id}:${draft.revision}`, { items: combined, page: nextPage('history', count, offset) }); return combined; }); }
       if (resource === 'exports') { const items = await getRealExports(current, offset); check(); count = items.length; setExports(previous => appendUnique(previous ?? [], items, item => item.export_id)); }
-      check(); setPages(previous => ({ ...previous, [resource]: count === 100 ? offset + 100 : null }));
+      check(); setPages(previous => ({ ...previous, [resource]: nextPage(resource, count, offset) }));
     });
   };
   const dirty = !!textDraft || !!localRecording || recording || (editor !== null && editor !== draft?.content) || Object.values(corrections).some(Boolean);

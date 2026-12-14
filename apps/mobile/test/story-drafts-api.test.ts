@@ -161,7 +161,7 @@ describe('strict draft/source/verification boundaries', () => {
     null, {}, { ...draft(), project_id: sourceId }, { ...draft(), draft_id: sourceId },
     { ...draft(), language: 'en' }, { ...draft(), status: 'published' }, { ...draft(), mode: 'live' },
     { ...draft(), style: 'creative' }, { ...draft(), version: 0 }, { ...draft(), revision: 1.1 },
-    { ...draft(), content: '' }, { ...draft(), content: 'Different text' }, { ...draft(), content: 'x'.repeat(20_001) },
+    { ...draft(), content: '' }, { ...draft(), content: 'Different text' }, { ...draft(), content: 'x'.repeat(40_001) },
     { ...draft(), original_content: 'Fabricated original' }, { ...draft(), content: '\ud800' },
     { ...draft(), status: 'edited', revision: 1 }, { ...draft(), revision: 2 },
     { ...draft(), created_at: '2026-02-30T10:00:00Z' }, { ...draft(), updated_at: 'today' },

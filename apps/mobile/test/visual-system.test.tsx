@@ -3,6 +3,17 @@ import { StoryCover } from '../src/components/StoryCover';
 import { VoiceAction, VoiceRecordingControls } from '../src/real-ai/VoiceRecordingControls';
 import { realCopy } from '../src/real-ai/copy';
 import { colors } from '../src/theme';
+import { Platform } from 'react-native';
+import { NavigationIcon } from '../src/components/NavigationIcon';
+
+it('hides decorative navigation SVGs without leaking native attributes into web markup',()=>{
+  jest.replaceProperty(Platform,'OS','web');
+  try{const icon=NavigationIcon({name:'home'});
+    expect(icon.props['aria-hidden']).toBe(true);expect(icon.props.focusable).toBe(false);
+    expect(icon.props).not.toHaveProperty('accessible');
+  }finally{jest.restoreAllMocks();}
+  expect(NavigationIcon({name:'home'}).props.accessible).toBe(false);
+});
 
 function luminance(hex: string) {
   const channels = hex.slice(1).match(/../g)!.map(value => parseInt(value, 16) / 255)

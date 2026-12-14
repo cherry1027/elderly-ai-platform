@@ -1,3 +1,4 @@
+import { storyTextExceedsLimit } from '../api/story-draft-limits';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, AppState, BackHandler } from 'react-native';
 import { editStoryDraft, getStoryDraft, listDraftHistory, sameDraftOriginal, validateDraftEditInput,
@@ -161,7 +162,7 @@ function Editor(props: DraftEditingProps) {
     let input: DraftEditInput;
     try { input = validateDraftEditInput({ content: value.text, expected_revision: value.draft.revision }); }
     catch {
-      const validation = [...value.text].length > 20_000 ? 'too-long'
+      const validation = storyTextExceedsLimit(value.text) ? 'too-long'
         : /\0|\p{Cs}/u.test(value.text) ? 'invalid' : 'required';
       publish({ ...value, phase: 'editing', validation, error: undefined }); return;
     }

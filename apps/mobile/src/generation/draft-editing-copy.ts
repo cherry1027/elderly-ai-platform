@@ -8,7 +8,7 @@ export const draftEditingCopy = {
     generation: 'Autobiography generation', selectedRevision: 'Loaded saved revision',
     historySeparation: 'These are wording changes to one autobiography, not different generated autobiographies. Reading history never restores or saves text.',
     unsavedStatus: 'Unsaved changes', savedStatus: 'Saved wording', pendingStatus: 'Save status needs checking',
-    help: 'Use 1–20,000 characters. You can keep paragraphs and spacing. Nothing saves until you choose Save my wording.',
+    help: 'Use 1–40,000 characters. You can keep paragraphs and spacing. Nothing saves until you choose Save my wording.',
     privacy: 'Your unsaved wording stays only on this screen. Leaving the app or signing out may clear it. Save before taking a break.',
     simulation: 'AI simulation: the original draft came from a development writer. Your own changes need your review and are not automatically fact-checked.',
     preservation: 'The original generated draft and its source memories stay unchanged.',
@@ -24,7 +24,7 @@ export const draftEditingCopy = {
     keepMineHelp: 'Keep editing uses the current saved version as the starting point for your next explicit Save. It does not save or merge automatically.',
     validation: {
       required: 'Enter some readable wording before saving. Empty or invisible-only text cannot be saved.',
-      'too-long': 'Your wording is too long. Use no more than 20,000 characters.',
+      'too-long': 'Your wording is too long. Use no more than 40,000 characters.',
       invalid: 'This wording contains an unsupported character. Check your text before saving.',
     },
     errors: {
@@ -70,7 +70,7 @@ export const draftEditingCopy = {
     generation: 'Självbiografins generation', selectedRevision: 'Hämtad sparad revision',
     historySeparation: 'Det här är textändringar i en självbiografi, inte olika genererade självbiografier. Att läsa historiken återställer eller sparar aldrig text.',
     unsavedStatus: 'Osparade ändringar', savedStatus: 'Sparad formulering', pendingStatus: 'Sparningen behöver kontrolleras',
-    help: 'Använd 1–20 000 tecken. Du kan behålla stycken och mellanrum. Inget sparas förrän du väljer Spara min formulering.',
+    help: 'Använd 1–40 000 tecken. Du kan behålla stycken och mellanrum. Inget sparas förrän du väljer Spara min formulering.',
     privacy: 'Din osparade formulering finns bara på den här skärmen. Den kan försvinna om du lämnar appen eller loggar ut. Spara innan du tar en paus.',
     simulation: 'AI-simulering: det ursprungliga utkastet kom från en utvecklingsversion. Dina egna ändringar behöver granskas och faktakontrolleras inte automatiskt.',
     preservation: 'Det ursprungliga genererade utkastet och dess källminnen ändras inte.',
@@ -86,7 +86,7 @@ export const draftEditingCopy = {
     keepMineHelp: 'Fortsatt redigering använder den aktuella sparade versionen som utgångspunkt för nästa uttryckliga sparning. Inget sparas eller slås ihop automatiskt.',
     validation: {
       required: 'Skriv en läsbar formulering innan du sparar. Tom eller osynlig text kan inte sparas.',
-      'too-long': 'Din formulering är för lång. Använd högst 20 000 tecken.',
+      'too-long': 'Din formulering är för lång. Använd högst 40 000 tecken.',
       invalid: 'Formuleringen innehåller ett tecken som inte stöds. Kontrollera texten innan du sparar.',
     },
     errors: {

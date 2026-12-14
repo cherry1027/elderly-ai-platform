@@ -1,3 +1,4 @@
+import { MAX_SAVED_STORY_CHARACTERS } from './story-draft-limits';
 import type { RetryAdvice } from './backoff';
 import { executeStoryDraftRequest, StoryProjectsError, validDate, validateStoryProjectId,
   type ListStoryProjectsOptions, type StoryProjectsErrorKind } from './story-projects';
@@ -127,7 +128,7 @@ function draft(value: unknown, selected: ReturnType<typeof selection>, draftId?:
   if (!uuid(row.draft_id) || (draftId && row.draft_id.toLowerCase() !== draftId) || !uuid(row.project_id) ||
     row.project_id.toLowerCase() !== selected.projectId || row.language !== selected.language || row.style !== 'warm' ||
     row.mode !== 'mock' || !['ready_for_review', 'edited'].includes(row.status as string) ||
-    !positive(row.version) || !positive(row.revision) || !text(row.content, 20_000) || !text(row.original_content, 20_000) ||
+    !positive(row.version) || !positive(row.revision) || !text(row.content, MAX_SAVED_STORY_CHARACTERS) || !text(row.original_content, MAX_SAVED_STORY_CHARACTERS) ||
     !Array.isArray(row.source_memories) || !row.source_memories.length || row.source_memories.length > 200 ||
     !validDate(row.created_at) || !validDate(row.updated_at)) invalid();
   const sources = row.source_memories.map(item => source(item, selected.language));
@@ -230,7 +231,7 @@ export function validateDraftEditInput(value: unknown): DraftEditInput {
     const row = value as Record<string, unknown>;
     if (typeof row.content !== 'string' || !positive(row.expected_revision)) throw new Error();
     const content = row.content.replace(/^[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u001c-\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/gu, '');
-    if (!text(content, 20_000) ||
+    if (!text(content, MAX_SAVED_STORY_CHARACTERS) ||
       !/[^\p{White_Space}\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{M}\u2800]/u.test(content)) throw new Error();
     return { content, expected_revision: row.expected_revision };
   } catch { throw new StoryDraftsError('validation'); }
@@ -284,7 +285,7 @@ export function listDraftHistory(options: DraftHistoryOptions): Promise<DraftHis
         const row = object(item, ['id', 'draft_id', 'revision', 'previous_content', 'content', 'created_at']);
         if (!uuid(row.id) || !uuid(row.draft_id) || row.draft_id.toLowerCase() !== draftId ||
           !positive(row.revision) || row.revision < 2 || row.revision >= previousRevision ||
-          ids.has(row.id.toLowerCase()) || !text(row.previous_content, 20_000) || !text(row.content, 20_000) ||
+          ids.has(row.id.toLowerCase()) || !text(row.previous_content, MAX_SAVED_STORY_CHARACTERS) || !text(row.content, MAX_SAVED_STORY_CHARACTERS) ||
           row.previous_content === row.content || !validDate(row.created_at)) invalid();
         ids.add(row.id.toLowerCase()); previousRevision = row.revision;
         return { id: row.id.toLowerCase(), draft_id: draftId, revision: row.revision,

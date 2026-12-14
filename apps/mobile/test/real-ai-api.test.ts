@@ -2,7 +2,7 @@ import { apiBackoff } from '../src/api/backoff';
 import { digest } from 'expo-crypto';
 import { listSessionTranscripts, SIMULATED_TRANSCRIPT_NOTICE } from '../src/api/audio-transcripts';
 import { createRealSpeech, decodeCapabilities, decodeDraft, decodeMemory, decodeMessage, decodeTranscript, editRealDraft,
-  exportRealDraft, findRealOperation, generateRealDraft, getRealCapabilities, getRealDrafts, getRealMemories, getRealMessages, getRealOperation,
+  exportRealDraft, findRealOperation, generateRealDraft, getRealCapabilities, getRealDraftHistory, getRealDrafts, getRealMemories, getRealMessages, getRealOperation,
   getRealSpeechAudio, getPreparedRealSpeech, getRealTranscripts, reviewRealMemory, saveRealMemoryFromMessage, sendRealMessage, transcribeRealRecording } from '../src/real-ai/api';
 import { realDate, realDraft, realIds as ids, realMemory, realMessage, realScope, realTranscript } from './real-ai-fixtures';
 jest.mock('expo-crypto', () => ({ CryptoDigestAlgorithm: { SHA256: 'SHA-256' }, digest: jest.fn() }));
@@ -199,6 +199,34 @@ describe('real-v2 strict contracts with synthetic HTTP, no paid or hosted reques
   });
   it.each([getRealTranscripts, getRealMessages, getRealMemories, getRealDrafts])('validates owned bounded list responses %#', async method => {
     const f = fixture(Array(101).fill(realTranscript())); await expect(method(f.scope)).rejects.toMatchObject({ kind: 'invalid-response' });
+  });
+  it('round-trips a 40,000-code-point saved draft through real-v2 edit and history', async () => {
+    const original = '😀'.repeat(40_000);
+    const content = 'é' + original.slice(2);
+    const baseline = realDraft({ content: original, original_content: original });
+    const saved = realDraft({ content, original_content: original, status: 'edited', revision: 2, verification: {
+      ...baseline.verification, method: 'manual_unverified', checked_revision: 2,
+    } });
+    const row = { id: ids.memory, draft_id: baseline.draft_id, revision: 2,
+      previous_content: original, content, created_at: realDate };
+    const f = fixture();
+    f.request.mockResolvedValueOnce(response(saved)).mockResolvedValueOnce(response([row]));
+    expect(decodeDraft(baseline, f.scope)).toEqual(baseline);
+    await expect(editRealDraft(f.scope, baseline, content)).resolves.toEqual(saved);
+    expect(JSON.parse(f.request.mock.calls[0][1]!.body as string)).toEqual({ expected_revision: 1, content });
+    await expect(getRealDraftHistory(f.scope, ids.draft, 2)).resolves.toEqual([row]);
+    expect(f.request.mock.calls[1][0]).toContain('/history?limit=2&offset=2');
+    expect(() => editRealDraft(f.scope, baseline, original + '😀')).toThrow();
+    expect(() => decodeDraft({ ...baseline, content: original + '😀' }, f.scope)).toThrow();
+    expect(f.request).toHaveBeenCalledTimes(2);
+  });
+  it('pages full-text real drafts and rejects responses larger than the requested page', async () => {
+    const f = fixture([realDraft()]);
+    await expect(getRealDrafts(f.scope, 2)).resolves.toHaveLength(1);
+    expect(f.request.mock.calls[0][0]).toContain('/drafts?limit=2&offset=2');
+    f.request.mockResolvedValueOnce(response(Array.from({ length: 3 }, (_, i) =>
+      realDraft({ draft_id: `55555555-0000-4000-8000-00000000000${i}`, version: i + 1 }))));
+    await expect(getRealDrafts(f.scope)).rejects.toMatchObject({ kind: 'invalid-response' });
   });
   it('rejects malformed memory/message data outside turn responses too', () => {
     expect(() => decodeMemory({ ...realMemory(), corrected_value: 'automatic correction' }, realScope())).toThrow();

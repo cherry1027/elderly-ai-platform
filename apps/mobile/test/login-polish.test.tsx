@@ -62,7 +62,7 @@ describe.each(languages)('B2 %s intentional native login', (language) => {
     expect(screen.getByText(copy.showPassword)).toHaveStyle({ textDecorationLine: 'underline' });
   });
 
-  it('uses Next for email and Done only dismisses the keyboard, retaining both values', async () => {
+  it('uses Next for email and Done to sign in, clearing the password after success', async () => {
     const dismiss = jest.spyOn(Keyboard, 'dismiss').mockImplementation(() => {});
     const { onSignIn } = await setup(language);
     await fill(language);
@@ -73,9 +73,9 @@ describe.each(languages)('B2 %s intentional native login', (language) => {
     expect(password.props.submitBehavior).toBe('blurAndSubmit');
     await fireEvent(password, 'submitEditing');
     expect(dismiss).toHaveBeenCalledTimes(1);
-    expect(onSignIn).not.toHaveBeenCalled();
+    expect(onSignIn).toHaveBeenCalledTimes(1);
     expect(screen.getByLabelText(copy.email).props.value).toBe(syntheticEmail);
-    expect(screen.getByLabelText(copy.password).props.value).toBe(syntheticPassword);
+    expect(screen.getByLabelText(copy.password).props.value).toBe('');
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
@@ -104,7 +104,6 @@ describe.each(languages)('B2 %s intentional native login', (language) => {
     expect(screen.getByLabelText(copy.password).props.secureTextEntry).toBe(false);
     const hide = screen.getByRole('button', { name: copy.hidePassword });
     expect(hide.props.accessibilityState.selected).toBe(true);
-    await fireEvent(screen.getByLabelText(copy.password), 'submitEditing');
     await fireEvent.press(hide);
     expect(screen.getByLabelText(copy.password).props.value).toBe(syntheticPassword);
     expect(screen.getByLabelText(copy.password).props.secureTextEntry).toBe(true);
@@ -137,14 +136,13 @@ describe.each(languages)('B2 %s intentional native login', (language) => {
     expect(screen.queryByText(syntheticPassword)).toBeNull();
   });
 
-  it('requires explicit Log In, prevents duplicates and preserves exact password until settlement', async () => {
+  it('accepts deliberate keyboard submit, prevents duplicates and preserves exact password until settlement', async () => {
     let finish!: () => void;
     const onSignIn = jest.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
     await setup(language, { onSignIn });
     await fill(language, `  ${syntheticEmail}  `, `  ${syntheticPassword}  `);
     await fireEvent(screen.getByLabelText(copy.password), 'submitEditing');
-    expect(onSignIn).not.toHaveBeenCalled();
-    await fireEvent.press(screen.getByRole('button', { name: copy.signIn }));
+    expect(onSignIn).toHaveBeenCalledTimes(1);
     const waiting = screen.getByRole('button', { name: copy.signingIn });
     await fireEvent.press(waiting);
     await fireEvent(screen.getByLabelText(copy.password), 'submitEditing');

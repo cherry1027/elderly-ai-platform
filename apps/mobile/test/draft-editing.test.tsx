@@ -82,7 +82,7 @@ it.each(['en', 'sv'] as const)('loads actual saved %s draft GET-only through cur
   expect(options).toMatchObject({ projectId, draftId, expectedLanguage: language });
   await options.getAccessToken(); expect(token).toHaveBeenCalledWith('account-a');
 });
-it.each(['', ' ', '\t\n', '\u0085', '\u200b\u2060', '\u2800', 'x'.repeat(20_001), '\0', '\ud800'])(
+it.each(['', ' ', '\t\n', '\u0085', '\u200b\u2060', '\u2800', 'x'.repeat(40_001), '\0', '\ud800'])(
   'invalid text never reaches PATCH (%j)', async value => {
     await render(<DraftEditing {...props()} />); await ready(); await act(() => editor().onChangeText(value)); await act(() => editor().onSave());
     expect(editor().state.validation).toBeDefined(); expect(editStoryDraft).not.toHaveBeenCalled();

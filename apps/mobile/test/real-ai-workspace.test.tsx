@@ -728,6 +728,38 @@ describe('real mobile workspace, synthetic controller checks only; physical phon
     expect(api.reviewRealMemory).toHaveBeenNthCalledWith(2, expect.anything(), corrected, 'rejected', undefined);
     expect(api.generateRealDraft).not.toHaveBeenCalled(); expect(api.sendRealMessage).not.toHaveBeenCalled();
   });
+  it('keeps a long draft intact in the editor and requires shortening over-limit text before saving', async () => {
+    const baseline = realDraft({ content: '😀'.repeat(39_999) });
+    const content = baseline.content + 'å';
+    jest.mocked(api.getRealDrafts).mockResolvedValue([baseline]);
+    jest.mocked(api.editRealDraft).mockResolvedValueOnce(realDraft({ content, status: 'edited', revision: 2 }));
+    await render(<RealStoryWorkspace {...props} initialTab="book" />); await ready('book');
+    await press(t.edit);
+    expect(screen.getByLabelText(t.editor).props.value).toBe(baseline.content);
+    const tooLong = content + '😀';
+    await fireEvent.changeText(screen.getByLabelText(t.editor), tooLong);
+    expect(screen.getByLabelText(t.editor).props.value).toBe(tooLong);
+    expect(screen.getByRole('alert')).toHaveTextContent(storyContentCopy.en.draftTooLong);
+    expect(screen.getByRole('button', { name: t.save })).toBeDisabled();
+    expect(api.editRealDraft).not.toHaveBeenCalled();
+    await fireEvent.changeText(screen.getByLabelText(t.editor), content);
+    await press(t.save);
+    expect(api.editRealDraft).toHaveBeenCalledWith(expect.anything(), baseline, content);
+    expect(screen.getByText(content)).toBeOnTheScreen();
+  });
+  it('loads an earlier full-text generation after a small page and keeps both selections reachable', async () => {
+    const latest = realDraft({ version: 3, content: 'The latest fictional draft.' });
+    const middle = realDraft({ draft_id: ids.assistant, version: 2, content: 'The previous fictional draft.' });
+    const oldest = realDraft({ draft_id: ids.memory, version: 1, content: 'The earliest fictional draft.' });
+    jest.mocked(api.getRealDrafts).mockResolvedValueOnce([latest, middle]).mockResolvedValueOnce([oldest]);
+    await render(<RealStoryWorkspace {...props} initialTab="book" />); await ready('book');
+    await press(`${t.loadMore}: ${t.drafts}`);
+    expect(api.getRealDrafts).toHaveBeenLastCalledWith(expect.anything(), 2);
+    await press(t.draftDetails);
+    await press(t.historySection);
+    await press(`${t.version} 1 · ${t.revision} 1`);
+    expect(screen.getByText(oldest.content)).toBeOnTheScreen();
+  });
   it.each(['en', 'sv'] as const)('prioritizes saved prose and keeps Sources, History, Versions and PDFs reachable in %s', async language => {
     const copy = realCopy[language], latest = realDraft({ version: 2, revision: 3, content: 'The newest saved autobiography.' });
     const older = realDraft({ draft_id: ids.assistant, content: 'An older saved autobiography.' });

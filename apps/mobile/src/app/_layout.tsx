@@ -10,8 +10,11 @@ import { readStoryPreviewEnabled } from '../development/story-preview-config';
 import { StoryPreview } from '../development/StoryPreview';
 import { PdfPrivacyProvider } from '../exports/PdfPrivacy';
 import { ApiBackoffProvider } from '../api/ApiBackoff';
+import PassagePreview, { isPassagePreview } from '../passages/PassagePreview';
 
 export default function RootLayout() {
+  // Local fictional preview bypasses Auth entirely; never uses pilot credentials.
+  if (isPassagePreview()) return <SafeAreaProvider><PassagePreview /></SafeAreaProvider>;
   // The explicit sample launcher never mounts account or preference providers.
   if (readStoryPreviewEnabled()) return <SafeAreaProvider><StatusBar style="dark" /><StoryPreview /></SafeAreaProvider>;
   return <SafeAreaProvider>

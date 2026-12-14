@@ -1,4 +1,4 @@
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { colors, radius } from '../theme';
 
@@ -6,7 +6,8 @@ import { colors, radius } from '../theme';
 export function StoryCover({ compact = false }: { compact?: boolean }) {
   return <View testID="memy-story-cover" pointerEvents="none" accessible={false} accessibilityElementsHidden
     importantForAccessibility="no-hide-descendants" style={[styles.cover, compact && styles.compact]}>
-    <Svg width="100%" height="100%" viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" accessible={false}>
+    <Svg width="100%" height="100%" viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice"
+      {...(Platform.OS === 'web' ? { 'aria-hidden': true, focusable: false } : { accessible: false })}>
       <Rect width="320" height="180" fill={colors.selected} />
       <Path d="M0 120Q80 50 150 160T330 120V190H0Z" fill={colors.sage} />
       <Path d="M235 0Q210 75 320 88V0Z" fill={colors.peach} />
@@ -19,7 +20,8 @@ export function StoryCover({ compact = false }: { compact?: boolean }) {
 /** Stationary organic detail; never covers content or receives focus. */
 export function BrandCorner() {
   return <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.corner}>
-    <Svg width="112" height="76" viewBox="0 0 112 76" accessible={false}>
+    <Svg width="112" height="76" viewBox="0 0 112 76"
+      {...(Platform.OS === 'web' ? { 'aria-hidden': true, focusable: false } : { accessible: false })}>
       <Path d="M12 44Q34 1 100 6L112 0V48Q61 31 12 44Z" fill={colors.peach} />
       <Path d="M112 0Q65 20 74 49Q79 64 112 76Z" fill={colors.sage} />
     </Svg>

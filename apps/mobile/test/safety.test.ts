@@ -23,7 +23,10 @@ const realServiceFiles = ['api.ts', 'config.ts'].map(name => path.join(appRoot, 
 const apiSources = sources.filter((file) => file.startsWith(path.join(appRoot, 'src/api') + path.sep) || realServiceFiles.includes(file));
 const apiSource = apiSources.map((file) => fs.readFileSync(file, 'utf8')).join('\n');
 const nativeAdapters = [path.join(appRoot, 'src/audio/native-recorder.ts'), path.join(appRoot, 'src/real-ai/native-playback.ts')];
-const presentationSource = sources.filter((file) => !authSources.includes(file) && !apiSources.includes(file) && !nativeAdapters.includes(file)).map((file) => fs.readFileSync(file, 'utf8')).join('\n');
+// The explicit RAM fixture is a service, not presentation. Keep its narrower
+// no-network boundary separately asserted; ordinary UI gains no exception.
+const passageFixture = path.join(appRoot, 'src/passages/fixture.ts');
+const presentationSource = sources.filter((file) => !authSources.includes(file) && !apiSources.includes(file) && !nativeAdapters.includes(file) && file !== passageFixture).map((file) => fs.readFileSync(file, 'utf8')).join('\n');
 const manifest = JSON.parse(fs.readFileSync(path.join(appRoot, 'package.json'), 'utf8'));
 const config = JSON.parse(fs.readFileSync(path.join(appRoot, 'app.json'), 'utf8')).expo;
 
@@ -43,6 +46,14 @@ function browserStateReferences(text: string): string[] {
 }
 
 describe('development-only mobile application boundaries', () => {
+  it('confines the explicitly injected M2 fixtures to RAM without a network fallback', () => {
+    for (const file of [passageFixture, path.join(appRoot, 'src/photos/fixture.web.ts'), path.join(appRoot, 'src/photo-exports/fixture.web.ts')]) {
+      const fixture = fs.readFileSync(file, 'utf8');
+      expect(fixture).not.toMatch(/\bfetch\s*\(|XMLHttpRequest|WebSocket|https\.request|http\.request|localStorage|sessionStorage|document\.cookie|process\.env/);
+      expect(fixture).toContain("parsed.origin !== 'http://192.168.254.254:8765'");
+      expect(fixture).toMatch(/throw new Error/);
+    }
+  });
   it('imports only local native UI, Router and platform modules', () => {
     // Expo Router's published navigation types describe the existing native stack;
     // permit this exact SDK subpath, without allowing arbitrary external imports.

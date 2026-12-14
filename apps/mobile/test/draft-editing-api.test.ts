@@ -44,7 +44,7 @@ describe('normalized explicit edit input', () => {
   ('rejects whitespace/invisible-only content %j', content => {
     expect(() => validateDraftEditInput({ content, expected_revision: 1 })).toThrow(StoryDraftsError);
   });
-  it.each(['private\0text', 'private\ud800text', '\udc00', 'x'.repeat(20_001)])('rejects unsafe or overlong content %#', content => {
+  it.each(['private\0text', 'private\ud800text', '\udc00', 'x'.repeat(40_001)])('rejects unsafe or overlong content %#', content => {
     expect(() => validateDraftEditInput({ content, expected_revision: 1 })).toThrow(StoryDraftsError);
   });
   it.each([
@@ -65,9 +65,9 @@ describe('normalized explicit edit input', () => {
   ])('normalizes only boundary whitespace and preserves meaningful prose %#', (content, expected) => {
     expect(validateDraftEditInput({ content, expected_revision: 1 })).toEqual({ content: expected, expected_revision: 1 });
   });
-  it('counts 20,000 Unicode code points rather than UTF-16 units', () => {
-    expect(validateDraftEditInput({ content: '😀'.repeat(20_000), expected_revision: 1 }).content).toHaveLength(40_000);
-    expect(() => validateDraftEditInput({ content: '😀'.repeat(20_001), expected_revision: 1 })).toThrow(StoryDraftsError);
+  it('counts 40,000 Unicode code points rather than UTF-16 units', () => {
+    expect(validateDraftEditInput({ content: '😀'.repeat(40_000), expected_revision: 1 }).content).toHaveLength(80_000);
+    expect(() => validateDraftEditInput({ content: '😀'.repeat(40_001), expected_revision: 1 })).toThrow(StoryDraftsError);
   });
 });
 
@@ -193,14 +193,14 @@ describe('bounded ordered actual-history pages', () => {
     expect(f.request).toHaveBeenCalledTimes(1);
   });
   it('supports the bounded two-row UI page even with maximally escaped long text', async () => {
-    const first = 'A' + '\u0001'.repeat(19_999), second = 'B' + '\u0002'.repeat(19_999);
+    const first = 'A' + '\u0001'.repeat(39_999), second = 'B' + '\u0002'.repeat(39_999);
     const f = fixture(); f.request.mockResolvedValueOnce(response([
       history({ id: sourceId, revision: 3, previous_content: first, content: second }),
       history({ previous_content: second, content: first }),
     ]));
     const page = await f.history({ limit: 2 });
     expect(page.items).toHaveLength(2); expect(page.hasMore).toBe(true);
-    expect(page.items[0].content.length).toBe(20_000);
+    expect(page.items[0].content.length).toBe(40_000);
   });
   it.each([
     { limit: 0 }, { limit: 101 }, { limit: 1.5 }, { offset: -1 }, { offset: 100_001 },
@@ -214,7 +214,7 @@ describe('bounded ordered actual-history pages', () => {
     {}, [null], [history({ draft_id: memoryId })], [history({ id: 'invalid' })], [history({ revision: 1 })],
     [history({ revision: 2.5 })], [history({ content: '' })], [history({ previous_content: '' })],
     [history({ content: original })], [history({ created_at: '2026-02-30T10:00:00Z' })],
-    [history({ content: 'x'.repeat(20_001) })], [history({ previous_content: '\ud800' })],
+    [history({ content: 'x'.repeat(40_001) })], [history({ previous_content: '\ud800' })],
     [{ ...history(), private_field: token }], [history(), history()],
     [history(), history({ id: sourceId, revision: 3 })],
     [history({ revision: 3 }), history({ revision: 2 })],

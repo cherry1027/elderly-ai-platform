@@ -1,3 +1,4 @@
+import { storyTextExceedsLimit } from '../api/story-draft-limits';
 import { StoryCover } from '../components/StoryCover';
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type PropsWithChildren, type ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
@@ -8,6 +9,7 @@ import { accessibilityLanguages, type Language } from '../i18n';
 import { colors, headingFont, layout } from '../theme';
 import { MAX_MEMORY_EXCERPT, type RealDraft, type RealExport, type RealMemory, type RealMessage } from './api';
 import { realCopy } from './copy';
+import { PassageSelection, type PassageSelectionProps } from '../passages/PassageSelection';
 
 export const storyContentCopy = {
   en: {
@@ -38,6 +40,7 @@ export const storyContentCopy = {
     draftMemoryUpdates: (count: number) => count === 1 ? '1 confirmed memory is new or has changed since this draft.'
       : `${count} confirmed memories are new or have changed since this draft.`,
     updateMyStory: 'Update My Story',
+    draftTooLong: 'This draft is too long to save. Use 40,000 characters or fewer.',
     browserPdf: 'Look for the PDF in your browser’s downloads or Files on your phone.',
     aiUnavailable: 'Memy is unavailable right now. What you’ve saved is still here.',
     tryAgain: 'Try again', loading: 'Please wait…',
@@ -70,6 +73,7 @@ export const storyContentCopy = {
     draftMemoryUpdates: (count: number) => count === 1 ? '1 bekräftat minne har tillkommit eller ändrats sedan utkastet skrevs.'
       : `${count} bekräftade minnen har tillkommit eller ändrats sedan utkastet skrevs.`,
     updateMyStory: 'Uppdatera min berättelse',
+    draftTooLong: 'Utkastet är för långt för att sparas. Använd högst 40 000 tecken.',
     browserPdf: 'Leta efter PDF-filen bland hämtade filer i webbläsaren eller i Filer på mobilen.',
     aiUnavailable: 'Minna är inte tillgänglig just nu. Det du har sparat finns kvar.',
     tryAgain: 'Försök igen', loading: 'Vänta lite…',
@@ -148,10 +152,13 @@ export function isSavedMessageMemory(memory: RealMemory, message: RealMessage, e
     memory.evidence === excerpt && memory.value === excerpt && memory.corrected_value === null;
 }
 
-export function SavedWordsContent({ language, storyLanguage, messages, memories, blocked, loaded, onSave, onShareMemory }: {
+export function SavedWordsContent({ language, storyLanguage, messages, memories, blocked, loaded, onSave, onShareMemory, passageSelection }: {
   language: Language; storyLanguage: Language; messages: RealMessage[]; memories: RealMemory[];
   blocked: boolean; loaded: boolean; onSave(message: RealMessage, excerpt: string): void; onShareMemory(): void;
+  passageSelection?: PassageSelectionProps;
 }) {
+  // Normal pilot/native callers do not inject M2. This branch has no live transport.
+  if (Platform.OS === 'web' && passageSelection?.client.enabled) return <PassageSelection {...passageSelection} blocked={blocked} />;
   const copy = storyContentCopy[language];
   const originals = messages.filter(message => message.role === 'user');
   return <View style={styles.section}>
@@ -359,6 +366,7 @@ export function AutobiographyContent(props: AutobiographyContentProps) {
     onEdit, onChangeEditor, onSave, onCancel, onSelectDraft, onLoadHistory, onLoadExports, onExport,
     onDownloadExport, onReviewMemories, onShareMemory, onUseSavedWords } = props;
   const t = realCopy[language], copy = storyContentCopy[language];
+  const editorTooLong = editor !== null && storyTextExceedsLimit(editor);
   const web = Platform.OS === 'web';
   const [versionOpen, setVersionOpen] = useState(false);
   const canCreate = writingAvailable && !usageBlocked;
@@ -417,8 +425,11 @@ export function AutobiographyContent(props: AutobiographyContentProps) {
           : <>
             <Text accessibilityLanguage={accessibilityLanguages[language]} allowFontScaling style={styles.heading}>{t.editor}</Text>
             <TextInput accessibilityLabel={t.editor} accessibilityLanguage={accessibilityLanguages[language]} allowFontScaling value={editor}
-              multiline maxLength={20_000} editable={!busy && !ambiguousEdit} style={[styles.input, styles.editor]} onChangeText={onChangeEditor} />
-            <Button language={language} label={t.save} onPress={onSave} disabled={blocked || !editor.trim() || editor === draft.content} primary />
+              multiline editable={!busy && !ambiguousEdit} style={[styles.input, styles.editor]} onChangeText={onChangeEditor} />
+            {editorTooLong && <Text accessibilityRole="alert" accessibilityLanguage={accessibilityLanguages[language]}
+              accessibilityLiveRegion="polite" allowFontScaling style={styles.note}>{copy.draftTooLong}</Text>}
+            <Button language={language} label={t.save} onPress={onSave}
+              disabled={blocked || editorTooLong || !editor.trim() || editor === draft.content} primary />
             <Button language={language} label={t.cancel} onPress={onCancel} disabled={busy} />
           </>}
       </View>

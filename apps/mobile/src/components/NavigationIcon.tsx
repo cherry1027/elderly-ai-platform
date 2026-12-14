@@ -1,4 +1,5 @@
 import Svg, { Path } from 'react-native-svg';
+import { Platform } from 'react-native';
 import { colors } from '../theme';
 
 /** Decorative companion to the destination's existing accessible text label. */
@@ -11,7 +12,9 @@ export function NavigationIcon({ name }: { name: 'home' | 'stories' | 'settings'
     memories: 'M3 3h18v18H3ZM3 17l6-6 4 4 3-3 5 5M16 7h.01',
     book: 'M12 5v16M12 5Q7 2 2 4v16q5-2 10 1 5-3 10-1V4Q17 2 12 5Z',
   };
-  return <Svg width={24} height={24} viewBox="0 0 24 24" accessible={false} aria-hidden>
+  return <Svg width={24} height={24} viewBox="0 0 24 24"
+    {...(Platform.OS === 'web' ? { 'aria-hidden': true, focusable: false }
+      : { accessible: false, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const })}>
     <Path d={paths[name]} fill="none" stroke={colors.forest} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
   </Svg>;
 }

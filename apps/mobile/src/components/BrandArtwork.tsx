@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 import Svg, {
   Circle,
   Defs,
@@ -21,9 +21,8 @@ export function MemyBrand({ language, compact = false }: { language: Language; c
         width={34}
         height={38}
         viewBox="0 0 30 32"
-        accessible={false}
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
+        {...(Platform.OS === 'web' ? { 'aria-hidden': true, focusable: false }
+          : { accessible: false, accessibilityElementsHidden: true, importantForAccessibility: 'no-hide-descendants' as const })}
       >
         <Path
           d="M15 27V8M15 15C4 15 3 7 4 3c7 0 11 4 11 12Zm0 7c10 0 12-7 11-12-7 0-11 5-11 12Z"
@@ -58,7 +57,8 @@ export function MemoryBookArtwork() {
       accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants"
     >
-      <Svg width="100%" height="100%" viewBox="0 0 760 650" accessible={false}>
+      <Svg width="100%" height="100%" viewBox="0 0 760 650"
+        {...(Platform.OS === 'web' ? { 'aria-hidden': true, focusable: false } : { accessible: false })}>
         <Defs>
           <LinearGradient id={paper} x1="0" y1="0" x2="1" y2="1">
             <Stop stopColor="#fffef6" />

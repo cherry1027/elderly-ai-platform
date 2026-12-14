@@ -45,7 +45,7 @@ function cases(language:Language,write:jest.Mock):{name:string;element:ReactElem
 }
 afterEach(async ()=>{await cleanup();jest.restoreAllMocks();expect(globalThis.fetch).not.toHaveBeenCalled();});
 
-it.each((['en','sv'] as const).flatMap(language=>cases(language,jest.fn(async()=>{})).map(item=>({language,name:item.name}))))('$language $name uses native keyboard insets, retains values on Done and never submits implicitly',async ({language,name})=>{
+it.each((['en','sv'] as const).flatMap(language=>cases(language,jest.fn(async()=>{})).map(item=>({language,name:item.name}))))('$language $name uses native keyboard insets and preserves editable values on Done with an incomplete form',async ({language,name})=>{
  jest.replaceProperty(Platform,'OS','ios');
  const dismiss=jest.spyOn(Keyboard,'dismiss');
   const write=jest.fn(async()=>{}),active=cases(language,write).find(next=>next.name===name)!;
@@ -59,7 +59,10 @@ it.each((['en','sv'] as const).flatMap(language=>cases(language,jest.fn(async()=
   expect(scroll.props.scrollEnabled).not.toBe(false);
   await fireEvent.changeText(screen.getByLabelText(active.input),active.value);
   await fireEvent(screen.getByLabelText(active.input),'submitEditing');
-  expect(dismiss).toHaveBeenCalled(); expect(write).not.toHaveBeenCalled();
+  // Login Done now submits explicitly; with a missing email it focuses that
+  // field without discarding the password. Other forms keep their Done behavior.
+  if(name!=='Login') expect(dismiss).toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
   expect(screen.getByLabelText(active.input).props.value).toBe(active.value);
   expect(screen.getByLabelText(active.input).props.allowFontScaling).toBe(true);
   if(name==='Create Story')expect(screen.getByRole('button',{name:createStoryCopy[language].create})).toBeOnTheScreen();
